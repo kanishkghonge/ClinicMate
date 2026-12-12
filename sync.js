@@ -314,7 +314,7 @@ async function signOut() {
   await sb.auth.signOut().catch(() => {});
   session = null; profile = null; clearInterval(pollTimer); stopQueue();
   setStatus('signed-out'); renderReception();
-  A().toast('Signed out. Your records stay on this device.');
+  A().toast('Signed out. Sync is paused until you sign in again.');
 }
 
 /* ---------- Profile + mobile number ---------- */
@@ -366,7 +366,16 @@ function askPhone() {
 
 /* ---------- UI: Settings → Account & sync ---------- */
 function setStatus(s) { state.status = s; renderCard(); }
+// Wording that depends on whether records are backed up to the account.
+const OFF_TEXT = { backup: 'Data stays on this device unless you sign in to sync. Back up weekly.', onb: 'Patient records stay on this device unless you sign in to sync.' };
+function renderBackupText() {
+  const on = !!user(), b = $('#backup-note'), o = $('#ob-note'), nag = $('#backup-nag');
+  if (b) b.textContent = on ? 'Your records sync to your ClinicMate account automatically. A downloaded copy is optional.' : OFF_TEXT.backup;
+  if (o) o.textContent = on ? 'Signed in – your records sync to your account.' : OFF_TEXT.onb;
+  if (nag && on) nag.hidden = true;
+}
 function renderCard() {
+  renderBackupText();
   const card = $('#acct-card'); if (!card) return;
   card.hidden = !enabled; if (!enabled) return;
   const u = user(), on = !!u;
@@ -393,7 +402,7 @@ function wireUI() {
   on('#aa-cancel', 'click', () => { $('#acct-auth').hidden = true; });
   on('#aa-form', 'submit', e => { e.preventDefault(); submitAuth(); });
   on('#acct-sync', 'click', () => syncNow());
-  on('#acct-signout', 'click', () => { if (confirm('Sign out? Records stay on this device; sync stops until you sign in again.')) signOut(); });
+  on('#acct-signout', 'click', () => { if (confirm('Sign out? Sync pauses until you sign in again. Your account keeps everything synced so far.')) signOut(); });
   on('#acct-edit-phone', 'click', askPhone);
   on('#ap-later', 'click', () => { $('#acct-phone').hidden = true; });
   on('#ap-form', 'submit', async e => {
@@ -562,6 +571,6 @@ async function deviceWiped() {
 
 window.CMSYNC = {
   boot, openAuth, signOut, syncNow, deviceWiped, askPhone, leadSaved, renderQueue,
-  get enabled() { return enabled; }, get user() { return user(); }, get profile() { return profile; }
+  get enabled() { return enabled; }, get user() { return user(); }, get profile() { return profile; }, get lastSync() { return state.last; }
 };
 })();

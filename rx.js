@@ -504,7 +504,9 @@ $('#btn-unmock').onclick = async () => {
 
 $('#btn-wipe').onclick = async () => {
   const [nPts, nRx] = await Promise.all([DB.count('patients'), DB.count('rx')]);
-  const typed = prompt(`This permanently deletes ALL data on this device: ${nPts} patients, ${nRx} prescriptions, learned terms and settings. It cannot be undone, so take a backup first.\n\nType DELETE to confirm.`);
+  const typed = prompt(window.CMSYNC?.user
+    ? `This removes all data from this device (${nPts} patients, ${nRx} prescriptions, learned terms and settings) and signs you out. Your account keeps its copy: sign in again to bring it back.\n\nType DELETE to confirm.`
+    : `This permanently deletes ALL data on this device: ${nPts} patients, ${nRx} prescriptions, learned terms and settings. It cannot be undone, so take a backup first.\n\nType DELETE to confirm.`);
   if (typed == null) return;
   if (typed.trim().toUpperCase() !== 'DELETE') { toast('Not deleted – you must type DELETE'); return; }
   for (const s of [...STORES, 'fhir']) await DB.req(s, 'readwrite', o => o.clear());
@@ -520,14 +522,16 @@ async function renderStats() {
   const [nRx, nPts, nAll, nGone] = await Promise.all([DB.count('rx'), DB.count('patients'), DB.count('fhir'), DB.byIndex('fhir', 'grp', GONE).then(a => a.length)]);
   const nF = nAll - nGone;
   const n = [...learned.values()].reduce((s, m) => s + m.size, 0);
-  const lb = await DB.kvGet('lastBackup', 0);
-  $('#db-stats').textContent = `${nPts} patients · ${nRx} prescriptions · ${n} learned terms · ${nF} FHIR resources. Last backup: ${lb ? new Date(lb).toLocaleString() : 'never'}`;
+  const lb = await DB.kvGet('lastBackup', 0), synced = window.CMSYNC?.user ? window.CMSYNC.lastSync : 0;
+  const when = synced ? `Last synced: ${new Date(synced).toLocaleString()}` : `Last backup: ${lb ? new Date(lb).toLocaleString() : 'never'}`;
+  $('#db-stats').textContent = `${nPts} patients · ${nRx} prescriptions · ${n} learned terms · ${nF} FHIR resources. ${when}`;
 }
 async function renderBackupNag() {
   // Any backup counts: shared to WhatsApp or downloaded.
   const mc = Math.max(await DB.kvGet('lastSentMC', 0), await DB.kvGet('lastBackup', 0));
   const box = $('#backup-nag');
-  if (!patients.some(p => !p.mock) || (mc && Date.now() - mc < 7 * 864e5)) { box.hidden = true; return; }
+  // Signed in to cloud sync: records are already backed up to the account.
+  if (window.CMSYNC?.user || !patients.some(p => !p.mock) || (mc && Date.now() - mc < 7 * 864e5)) { box.hidden = true; return; }
   box.innerHTML = `<span style="flex:1">Your data lives only on this device.${mc ? ` Last backup ${Math.floor((Date.now() - mc) / 864e5)} days ago.` : ''}</span><button class="btn wa sm" type="button">Back up now</button>`;
   box.querySelector('button').onclick = openMC; box.hidden = false;
 }

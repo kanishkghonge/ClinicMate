@@ -23,7 +23,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <!-- Release: bump ?v= on rx.css and every script below together -->
-<link rel="stylesheet" href="rx.css?v=7">
+<link rel="stylesheet" href="rx.css?v=8">
 </head>
 <body>
 
@@ -345,7 +345,7 @@
 
     <div class="card">
       <h2>Backup &amp; data</h2>
-      <p class="muted small" style="margin:-4px 0 6px">Data stays on this device unless you sign in to sync. Back up weekly.</p>
+      <p class="muted small" style="margin:-4px 0 6px" id="backup-note">Data stays on this device unless you sign in to sync. Back up weekly.</p>
       <button class="btn wa block" id="btn-send-mc">Send backup to yourself on WhatsApp</button>
       <button class="btn primary block" id="btn-export">⬇ Download backup</button>
       <label class="btn ghost block">⬆ Import backup<input type="file" id="btn-import" accept="application/json,.json,text/plain,.txt" hidden></label>
@@ -438,7 +438,7 @@
       <p class="onb-err" id="ob-err" role="alert"></p>
       <button class="btn primary block" type="submit">Continue</button>
       <button class="btn ghost block" id="ob-signin" type="button" hidden>Already have an account? Sign in</button>
-      <p class="onb-note">Patient records stay on this device unless you sign in to sync.</p>
+      <p class="onb-note" id="ob-note">Patient records stay on this device unless you sign in to sync.</p>
     </form>
     <div id="onb-2" class="onb-pane" hidden>
       <h2>Your speciality</h2>
@@ -531,14 +531,14 @@
   };
 })();
 </script>
-<script src="psych-data.js?v=7"></script>
-<script src="specs.js?v=7"></script>
-<script src="fhir.js?v=7"></script>
-<script src="samples.js?v=7"></script>
-<script src="install.js?v=7"></script>
-<script src="tour.js?v=7"></script>
-<script src="config.js?v=7"></script>
-<script src="sync.js?v=7"></script>
-<script src="rx.js?v=7"></script>
+<script src="psych-data.js?v=8"></script>
+<script src="specs.js?v=8"></script>
+<script src="fhir.js?v=8"></script>
+<script src="samples.js?v=8"></script>
+<script src="install.js?v=8"></script>
+<script src="tour.js?v=8"></script>
+<script src="config.js?v=8"></script>
+<script src="sync.js?v=8"></script>
+<script src="rx.js?v=8"></script>
 </body>
 </html>
