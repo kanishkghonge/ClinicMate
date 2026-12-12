@@ -333,6 +333,7 @@ function renderImgSlots() {
 function fillSettingsForm() {
   $$('#scr-settings [data-s]').forEach(i => { const k = i.dataset.s; if (i.type === 'checkbox') i.checked = !!settings[k]; else i.value = settings[k] ?? ''; });
   renderLhPreview(); renderSpecGrid($('#spec-grid')); renderExtraPanels(); renderFhirState();
+  $('#spec-now').textContent = settings.modeChosen ? specOf(settings.mode).label : 'Not chosen';
 }
 $$('#scr-settings [data-s]').forEach(i => i.addEventListener(i.type === 'checkbox' || i.tagName === 'SELECT' ? 'change' : 'input', () => {
   settings[i.dataset.s] = i.type === 'checkbox' ? i.checked : i.value; saveSettings(); renderLhPreview();
@@ -354,7 +355,11 @@ async function setMode(id) {
   await saveSettings.flush();
   toast(`${s.label} mode`);
 }
-$('#spec-grid').addEventListener('click', async e => { const b = e.target.closest('.spec-btn'); if (!b) return; await setMode(b.dataset.id); fillSettingsForm(); });
+$('#spec-grid').addEventListener('click', async e => {
+  const b = e.target.closest('.spec-btn'); if (!b || (settings.modeChosen && b.dataset.id === settings.mode)) return;
+  if (settings.modeChosen && !confirm(`Switch ClinicMate to ${specOf(b.dataset.id).label}?\n\nThis changes your exam panels, vitals and suggestions for every new prescription.`)) return;
+  await setMode(b.dataset.id); fillSettingsForm(); $('#spec-card').open = false;
+});
 $('#home-spec').addEventListener('click', async e => { const b = e.target.closest('.spec-btn'); if (!b) return; await setMode(b.dataset.id); render(); });
 
 function renderExtraPanels() {
@@ -503,6 +508,7 @@ $('#btn-wipe').onclick = async () => {
   if (typed == null) return;
   if (typed.trim().toUpperCase() !== 'DELETE') { toast('Not deleted – you must type DELETE'); return; }
   for (const s of [...STORES, 'fhir']) await DB.req(s, 'readwrite', o => o.clear());
+  await window.CMSYNC?.deviceWiped(); // the cloud copy stays; signing in again brings it back
   DB.track = false;
   await DB.kvSet('inst', INST);
   await DB.rebuildFhir();
@@ -723,6 +729,7 @@ function renderHome() {
     </button>`).join('') || (q ? '' : '<p class="empty">No patients yet.</p>');
   $('#btn-add-patient').textContent = q ? `＋ Add “${q}”` : '＋ New patient';
   const first = !settings.modeChosen;
+  window.CMSYNC?.renderQueue();
   $('#home-spec-card').hidden = !first;
   if (first) renderSpecGrid($('#home-spec'), true);
 }
@@ -829,12 +836,25 @@ function changed() { S._edited = true; if (route.name === 'rx') $('#top-sub').te
 const isEmptyRx = r => !r.cc.length && !r.hopi.trim() && !r.meds.length && !r.dx.length && !r.ix.length && !r.adv.length && !r.proc.length && !r.past.trim()
   && !r.family.trim() && !r.personal.trim() && !r.prevmeds.trim() && !Object.keys(r.exam).length && !Object.values(r.vitals).some(Boolean) && !r.fu.date && !r.prevOfferTouched;
 
-async function startNewRx(p) {
+// What reception entered (queue entry): vitals, complaints, allergies, visit type, age/sex. Existing values win
+// over nothing, reception's values fill the gaps.
+function applyReception(r, d) {
+  if (!d) return r;
+  r.vitals = { ...(d.vitals || {}), ...Object.fromEntries(Object.entries(r.vitals || {}).filter(([, v]) => v)) };
+  for (const t of d.cc || []) if (!r.cc.some(c => norm(c.t) === norm(t))) r.cc.push({ t, d: '' });
+  for (const t of d.allergies || []) if (!r.allergies.some(x => norm(x) === norm(t))) r.allergies.push(t);
+  if (d.visit) r.patient.visit = d.visit;
+  if (d.age) r.patient.age = d.age;
+  if (d.sex && !r.patient.sex) r.patient.sex = d.sex;
+  return r;
+}
+async function startNewRx(p, pre) {
   const hist = await rxOf(p.id);
+  const reuse = async r => { if (pre) await DB.put('rx', applyReception(normRx(r), pre)); go('/rx/' + r.id); return r.id; };
   const emptyDraft = hist.find(r => r.status === 'draft' && isEmptyRx(normRx(r)));
-  if (emptyDraft) { go('/rx/' + emptyDraft.id); return; }
+  if (emptyDraft) return reuse(emptyDraft);
   const draft = hist.find(r => r.status === 'draft');
-  if (draft && confirm(`${p.name} has an unfinished prescription from ${fmtDate(draft.patient?.date)}.\n\nOK – continue it\nCancel – start a new one`)) { go('/rx/' + draft.id); return; }
+  if (draft && confirm(`${p.name} has an unfinished prescription from ${fmtDate(draft.patient?.date)}.\n\nOK – continue it\nCancel – start a new one`)) return reuse(draft);
   const last = hist.find(isFinal);
   const r = blank();
   Object.assign(r, { id: uid(), patientId: p.id, created: Date.now(), updated: Date.now(), spec: settings.mode || 'general', allergies: [...(p.allergies || [])] });
@@ -843,8 +863,31 @@ async function startNewRx(p) {
   if (last && (last.meds.length || last.dx.length)) r.prevOffer = { date: last.patient.date, meds: structuredClone(last.meds), dx: [...last.dx] };
   // Obstetric history does not change between visits: carry it forward.
   if (last) { const L = normRx(last); for (const [k, v] of Object.entries(L.exam)) if (/^(obstetric|menstrual)\.(g|p|a|l|prev|notes|menarche|lmp|preg)$/.test(k)) r.exam[k] = structuredClone(v); }
+  applyReception(r, pre);
   await DB.put('rx', r);
   go('/rx/' + r.id);
+  return r.id;
+}
+// Today's queue (sync.js) → the patient (matched by mobile, else by exact name) and a new prescription
+// with reception's details filled in.
+async function startFromQueue(d) {
+  const own = patients.filter(x => !x.mock), nm = norm(d.name), ph = digits(d.phone).slice(-10);
+  let p = null;
+  if (ph.length === 10) {
+    const same = own.filter(x => digits(x.phone).endsWith(ph));
+    p = same.find(x => norm(x.name) === nm) || same.find(x => norm(x.name).split(' ')[0] === nm.split(' ')[0]) || null;
+  }
+  if (!p) { // by name only when the numbers can't disagree
+    const same = own.filter(x => norm(x.name) === nm && (!ph || !digits(x.phone)));
+    if (same.length === 1) p = same[0];
+  }
+  if (!p) p = { id: uid(), created: today(), rxCount: 0, lastVisit: '', lastDx: '', sumV: 1, name: d.name, phone: d.phone || '', age: d.age || '', sex: d.sex || '', uhid: '', allergies: [] };
+  else p = { ...p, age: d.age || p.age, sex: p.sex || d.sex || '', phone: p.phone || d.phone || '' };
+  for (const t of d.allergies || []) if (!(p.allergies || []).some(x => norm(x) === norm(t))) p.allergies = [...(p.allergies || []), t];
+  await DB.put('patients', p); await loadPatients();
+  depth++; history.pushState({ d: depth }, '', '#/p/' + p.id); route = parse(); curPatient = p;
+  const rxId = await startNewRx(p, d);
+  return { patientId: p.id, rxId };
 }
 async function leaveEditor() {
   if (!S.id) return;
@@ -1678,6 +1721,8 @@ async function loadAll() {
   window.__rxStarted = true;
   // First open: onboarding, sample-data tour, then the install nudge (tour.js).
   try { await window.CMTOUR?.boot(); } catch (e) { console.error('Onboarding failed', e); }
+  // Optional Google sign-in + cloud sync (sync.js).
+  window.CMSYNC?.boot().catch(e => console.error('Sync failed to start', e));
   const bf = document.getElementById('boot-fail'); if (bf) bf.style.display = 'none';
   try { if (FM && (await DB.kvGet('fhirV', '')) !== FHIR_V + ':' + INST) await DB.rebuildFhir(); } catch (e) { console.error('FHIR rebuild failed', e); }
 })();
@@ -1686,8 +1731,11 @@ window.CMAPP = {
   DB, SP, specOf, specIcon, toast, esc, setMode, loadSamples, removeSamples, isStandalone, openGuide,
   get settings() { return settings; }, saveSettings: () => saveSettings.flush(),
   get route() { return route; }, get patients() { return patients; },
+  // After sync brings in other devices' records: reload memory and redraw (not while a prescription is open).
+  reload: async () => { await loadAll(); await rebuildSummaries(); fillSettingsForm(); renderLearned(); renderStats(); if (route.name !== 'rx') await render(); },
   nav: path => { history.replaceState({ d: 0 }, '', '#' + path); depth = 0; return render(); },
-  install: () => (installPrompt ? promptInstall() : openGuide()), canInstall: () => !!installPrompt
+  install: () => (installPrompt ? promptInstall() : openGuide()), canInstall: () => !!installPrompt,
+  startFromQueue, go: path => go(path)
 };
 window.addEventListener('pagehide', () => { persist.flush(); saveSettings.flush(); });
 document.addEventListener('visibilitychange', () => { if (document.hidden) { persist.flush(); saveSettings.flush(); } });

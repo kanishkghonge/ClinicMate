@@ -3,7 +3,7 @@
 By MedCortico. Hosted at **https://clinicmate.medcortico.com/** (`CNAME`).
 
 Mobile- and tablet-first prescription pad / EMR for every OPD.
-Linked from the EMR page on medcortico.com and listed in the sitemap (only `data/` is blocked in `robots.txt`). Patient data stays on the device it was entered on (IndexedDB) unless the doctor connects a FHIR server.
+Linked from the EMR page on medcortico.com and listed in the sitemap (only `data/` is blocked in `robots.txt`). Patient data stays on the device it was entered on (IndexedDB) unless the doctor signs in to cloud sync or connects a FHIR server.
 
 Generalised from the psychiatry pad (`/prescription/`, built for one psychiatrist). Its backups import here (MSE moves into the Psychiatry exam panel).
 
@@ -36,6 +36,34 @@ Suggestion order: your learned terms › this speciality's curated list › gene
 The Obs & Gynae lists were shaped by the most-used terms of a working gynaecology practice (no patient records were used).
 
 Regenerate: `node tools/build-data.mjs <path-to-MC-database>` then bump `DATA_V` in `rx.js`.
+
+## Cloud sync (`sync.js`, Supabase)
+Optional. Supabase project `clinicmate-mumbai` (ap-south-1). Settings → **Account & sync**, or *Already have an account? Sign in* on the onboarding screen.
+- **Login:** email + password (create account / sign in / forgot password). Creating an account asks for name and mobile; both go into `public.profiles` (a trigger copies them from the sign-up). An account with no mobile is asked for one once.
+- Signing in on a new device during onboarding pulls the account's settings and skips the rest of setup.
+- Once signed in, every record in `patients`, `rx`, `terms`, `meddef` and `kv` is mirrored to `public.records` (schema: `supabase/migrations/`, RLS: each doctor sees only their own rows; the anon role has no access).
+- IndexedDB stays the source the app reads; `sync.js` wraps `DB.put/putMany/del`, queues changed keys in a separate IndexedDB (`clinicmate-sync`), pushes 3 s later, and pulls on open, every 60 s while visible, and when back online.
+- Pull cursor: `records.seq` (a server sequence bumped on every write). Last write wins by the device's clock (`client_ts`); the server trigger refuses an older write over a newer one.
+- Not synced: sample records, the FHIR store (rebuilt locally), device-only kv keys (`inst`, `onboarded`, …). `rxSeq` merges as the max.
+- *Remove all data* wipes the device only and signs out; signing in again brings the cloud copy back.
+- Supabase JS is loaded from jsdelivr only when needed (cached by `sw.js`).
+
+**Admin view:** `admin.doctors` (schema `admin`, not exposed to the API; open it in the Supabase Table editor or SQL editor): name, mobile, email, speciality, clinic, qualifications, reg. no., patients, prescriptions, drafts, prescriptions in the last 30 days, last visit, last sync, devices, signed up, last sign-in, email confirmed.
+
+**Supabase Auth settings (dashboard):** Site URL `https://clinicmate.medcortico.com/`; redirect URLs also `http://localhost:5173/`. Confirm-email is on by default and Supabase's built-in mailer sends only a few emails an hour: add custom SMTP (Authentication → Emails) before launch, or turn *Confirm email* off.
+
+## Reception portal (`reception/`)
+`clinicmate.medcortico.com/reception/`: the front desk adds patients to a doctor's queue for today; the doctor sees them live in **Today's queue** on the home screen (signed-in doctors only).
+- Receptionists have their own accounts (`profiles.role = 'reception'`, set at sign-up on the reception page). A reception account signing into the doctor's app is signed out again.
+- Linking: doctor → Settings → **Reception** → *Add a receptionist* makes a single-use code valid 48 h (`create_staff_invite`), shared as a link `reception/#join=CODE` (WhatsApp / copy). The receptionist signs up or in there and joins (`join_clinic`). One receptionist can work for several doctors (doctor chips at the top). The doctor can remove a receptionist any time.
+- Form: name, age, sex, height, weight, BP, pulse, temperature (doctor's unit), SpO₂ always; the doctor turns on mobile, new/follow-up, complaints, allergies, respiratory rate, RBS and a note (`reception_config.fields`).
+- `public.queue`: one row per entry, token numbers per doctor per day (India time), status waiting → seen / cancelled. Reception sees only today's queue of its doctors and never any patient records (RLS via `private.is_staff_of`).
+- Doctor taps an entry → the patient is matched by mobile (then name), or created → a new prescription opens with reception's vitals, complaints, allergies, visit type, age and sex filled in; the note shows as a message (it is not printed). The entry turns *With doctor* on the reception screen.
+- Live updates: Supabase Realtime on `queue`, plus a re-read every 30 s.
+- Admin: `admin.receptionists` (who works for whom, entries added); `admin.doctors` also counts receptionists and reception entries.
+- Supabase Auth → URL Configuration must allow `https://clinicmate.medcortico.com/reception/` (and the localhost one) for confirm / reset links.
+
+Settings: the speciality picker now sits near the bottom as a collapsed *Speciality* section showing the current mode, and switching asks for confirmation.
 
 ## FHIR R4
 Every save also writes FHIR R4 resources in the same IndexedDB transaction (`fhir.js`, bump `MAP_V` on mapping changes):

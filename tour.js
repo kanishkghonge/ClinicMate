@@ -83,6 +83,7 @@ $('#ob-go').onclick = async () => {
   const lead = { name, phone, email: $('#ob-email').value.trim().toLowerCase(), spec: app.specOf(pickedSpec).label, at: new Date().toISOString(), sent: false };
   await DB.kvSet('lead', lead);
   flushLead();
+  window.CMSYNC?.leadSaved(lead);
   if (!settings.name) settings.name = name;
   await app.setMode(pickedSpec);
   await DB.kvSet('onboarded', Date.now());

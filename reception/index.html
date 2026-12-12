@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Reception · ClinicMate</title>
+<meta name="description" content="ClinicMate reception: add patients to the doctor's queue for today.">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#2563eb">
+<link rel="icon" type="image/svg+xml" href="../logo.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<!-- Release: bump ?v= on every file below together -->
+<link rel="stylesheet" href="../rx.css?v=7">
+<link rel="stylesheet" href="reception.css?v=1">
+</head>
+<body class="rc">
+
+<header class="topbar">
+  <span class="tb-logo" aria-hidden="true"><img src="../logo.svg" alt=""></span>
+  <div class="topbar-title"><strong>Reception</strong><span id="rc-sub">ClinicMate</span></div>
+  <button class="icon-btn" id="rc-menu" type="button" aria-label="Account" title="Account" hidden>☰</button>
+</header>
+
+<main class="wrap narrow">
+  <p class="rc-loading" id="rc-loading">Loading…</p>
+
+  <!-- Signed out: sign in / create account -->
+  <section id="rc-auth" class="card" hidden>
+    <form id="aa-form" novalidate>
+      <div class="aa-tabs" id="aa-tabs" role="tablist">
+        <button type="button" data-m="in">Sign in</button><button type="button" data-m="up">Create account</button>
+      </div>
+      <h2 id="aa-h">Sign in</h2>
+      <p class="muted small rc-lead" data-modes="up">For the clinic's front desk. After creating your account, enter the code the doctor gives you.</p>
+      <div class="field" data-modes="up"><label for="aa-name">Your name</label><input id="aa-name" autocomplete="name" autocapitalize="words"></div>
+      <div class="field" data-modes="up"><label for="aa-phone">Mobile</label><input id="aa-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="10-digit mobile"></div>
+      <div class="field" data-modes="in up forgot"><label for="aa-email">Email</label><input id="aa-email" type="email" inputmode="email" autocomplete="username" autocapitalize="off" placeholder="you@example.com"></div>
+      <div class="field" data-modes="in up reset"><label for="aa-pass">Password</label><input id="aa-pass" type="password" autocomplete="current-password" placeholder="At least 8 characters"></div>
+      <p class="onb-err" id="aa-err" role="alert"></p>
+      <button class="btn primary block" id="aa-go" type="submit">Sign in</button>
+      <div class="aa-links">
+        <button class="linkish" id="aa-forgot" type="button" data-modes="in">Forgot password?</button>
+        <button class="linkish" id="aa-back" type="button" data-modes="forgot">Back to sign in</button>
+      </div>
+    </form>
+  </section>
+
+  <!-- Signed in, not linked to a doctor yet -->
+  <section id="rc-join" class="card" hidden>
+    <h2>Join your doctor</h2>
+    <p class="muted small rc-lead">Ask the doctor for a reception code: in ClinicMate, <b>Settings → Reception → Add a receptionist</b>.</p>
+    <form id="rc-join-form" novalidate>
+      <div class="field"><label for="rc-code">Reception code</label><input id="rc-code" autocomplete="off" autocapitalize="characters" placeholder="XXXX-XXXX" maxlength="12"></div>
+      <p class="onb-err" id="rc-join-err" role="alert"></p>
+      <button class="btn primary block" type="submit" id="rc-join-go">Join</button>
+      <button class="btn ghost block" type="button" id="rc-join-cancel" hidden>Cancel</button>
+    </form>
+  </section>
+
+  <!-- Signed in and linked: add a patient -->
+  <section id="rc-main" hidden>
+    <div class="rc-docs" id="rc-docs" role="tablist" aria-label="Doctor"></div>
+
+    <form id="rc-form" class="card" novalidate autocomplete="off">
+      <h2>Add patient to today's queue</h2>
+      <div class="field"><label for="f-name">Name *</label><input id="f-name" autocapitalize="words" enterkeyhint="next"></div>
+      <div class="field" data-opt="phone"><label for="f-phone">Mobile</label><input id="f-phone" type="tel" inputmode="tel" placeholder="10 digits"></div>
+      <div class="row2">
+        <div class="field"><label for="f-age">Age</label><input id="f-age" inputmode="numeric" placeholder="yrs"></div>
+        <div class="field"><label for="f-sex">Sex</label><select id="f-sex"><option value="">–</option><option>F</option><option>M</option><option>Other</option></select></div>
+      </div>
+      <div class="field" data-opt="visit"><label>Visit</label>
+        <div class="seg" id="f-visit"><button type="button" data-v="New">New</button><button type="button" data-v="Follow-up">Follow-up</button></div></div>
+
+      <label class="sub">Vitals</label>
+      <div class="vit-grid" id="f-vitals"></div>
+      <p class="muted small" id="f-bmi"></p>
+
+      <div class="field" data-opt="cc"><label for="f-cc">Complaints</label><input id="f-cc" placeholder="e.g. fever 3 days, cough"></div>
+      <div class="field" data-opt="alg"><label for="f-alg">Allergies</label><input id="f-alg" placeholder="e.g. penicillin"></div>
+      <div class="field" data-opt="note"><label for="f-note">Note for doctor</label><textarea id="f-note" rows="2"></textarea></div>
+
+      <p class="onb-err" id="f-err" role="alert"></p>
+      <button class="btn primary block" type="submit" id="f-go">Add to queue</button>
+    </form>
+
+    <h3 class="list-title" id="rc-q-title">Today's queue</h3>
+    <div id="rc-queue"></div>
+    <div class="spacer" style="height:24px"></div>
+  </section>
+</main>
+
+<!-- Account sheet -->
+<div id="rc-acct" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="rc-acct-h">
+  <div class="modal-card">
+    <h3 id="rc-acct-h">Account</h3>
+    <p class="small" id="rc-acct-who" style="font-weight:600"></p>
+    <button class="btn ghost block" type="button" id="rc-add-doc">Join another doctor</button>
+    <button class="btn ghost block" type="button" id="rc-signout">Sign out</button>
+    <button class="btn ghost block" type="button" id="rc-acct-close">Close</button>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script src="../config.js?v=7"></script>
+<script src="reception.js?v=1"></script>
+</body>
+</html>

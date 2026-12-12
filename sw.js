@@ -10,12 +10,13 @@ const APP_V = params.get('v') || 'dev';
 const DATA_V = params.get('d') || 'd1';
 const APP_CACHE = `clinicmate-app-${APP_V}`;
 const DATA_CACHE = `clinicmate-data-${DATA_V}`;
-const CORE = ['./', ...['rx.css', 'rx.js', 'psych-data.js', 'specs.js', 'fhir.js', 'samples.js', 'install.js', 'tour.js'].map(f => `${f}?v=${APP_V}`),
+const CORE = ['./', ...['rx.css', 'rx.js', 'psych-data.js', 'specs.js', 'fhir.js', 'samples.js', 'install.js', 'tour.js', 'config.js', 'sync.js'].map(f => `${f}?v=${APP_V}`),
   'manifest.webmanifest', 'logo.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
 const DATA_CORE = ['data/complaints.json', 'data/investigations.json', 'data/advice.json'];
 const EXTERNAL = [
   'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js',
-  'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js'
+  'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
+  'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js'
 ];
 const SHARDS = '0abcdefghijklmnopqrstuvwxyz'.split('').map(c => `data/meds/${c}.json`);
 const fresh = u => new Request(u, { cache: 'no-cache' });
@@ -71,10 +72,12 @@ self.addEventListener('fetch', e => {
   const url = new URL(req.url);
   const scope = new URL(self.registration.scope);
   if (url.origin === scope.origin && url.pathname.startsWith(scope.pathname)) {
+    // The reception portal is its own page: never cache it as (or serve it in place of) the doctor's app.
+    if (url.pathname.startsWith(scope.pathname + 'reception')) return e.respondWith(networkFirst(req));
     if (req.mode === 'navigate') return e.respondWith(networkFirst(req, './'));
     if (url.pathname.includes('/data/')) return e.respondWith(cacheFirst(DATA_CACHE, req));
     return e.respondWith(networkFirst(req));
   }
-  if (/^(fonts\.googleapis\.com|fonts\.gstatic\.com|cdnjs\.cloudflare\.com)$/.test(url.hostname)) return e.respondWith(cacheFirst(APP_CACHE, req));
-  // everything else (FHIR servers, WhatsApp) goes straight to the network
+  if (/^(fonts\.googleapis\.com|fonts\.gstatic\.com|cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net)$/.test(url.hostname)) return e.respondWith(cacheFirst(APP_CACHE, req));
+  // everything else (FHIR servers, Supabase, WhatsApp) goes straight to the network
 });

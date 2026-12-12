@@ -1,0 +1,27 @@
+/* Reception portal: rx.css supplies the base (cards, fields, buttons, sheets, the sign-in tabs). */
+.rc .tb-logo { display: grid; }
+.rc #toast { bottom: calc(24px + env(safe-area-inset-bottom)); }
+.rc-loading { text-align: center; color: var(--muted); padding: 40px 0; }
+.rc-lead { margin: -4px 0 12px; }
+.rc .vit-grid { grid-template-columns: repeat(2, 1fr); }
+.rc #f-bmi { margin: -4px 0 10px; }
+@media (min-width: 520px) { .rc .vit-grid { grid-template-columns: repeat(3, 1fr); } }
+
+.rc-docs { display: flex; gap: 6px; overflow-x: auto; margin-bottom: 10px; padding-bottom: 2px; }
+.rc-docs:empty { display: none; }
+.rc-docs button { flex: none; min-height: 40px; padding: 6px 14px; border-radius: 999px; background: #fff; border: 1.5px solid var(--line); font-weight: 600; font-size: 14px; color: var(--ink2); }
+.rc-docs button.on { background: var(--brand); border-color: var(--brand); color: #fff; }
+
+.q-item { display: flex; align-items: center; gap: 12px; background: #fff; border-radius: 12px; padding: 10px 12px; margin-bottom: 8px; border: 1px solid #e8eefb; }
+.q-tok { flex: none; width: 40px; height: 40px; border-radius: 10px; background: var(--brand-soft); color: var(--brand-d); display: grid; place-items: center; font-weight: 800; font-size: 16px; }
+.q-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.q-info b { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-info span { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.q-item.seen { opacity: .65; }
+.q-item.seen .q-tok { background: #dcfce7; color: #15803d; }
+.q-item.cancelled { opacity: .5; }
+.q-item.cancelled b { text-decoration: line-through; }
+.badge.wait { background: #fef3c7; color: #92400e; }
+.badge.done { background: #dcfce7; color: #166534; }
+.q-x { flex: none; font-size: 13px; color: var(--muted); text-decoration: underline; padding: 6px; }
+
