@@ -18,7 +18,7 @@
    Works in the browser (window.FHIRMAP) and in Node (module.exports) for tests. */
 (function (root) {
 'use strict';
-const MAP_V = 5;
+const MAP_V = 7;
 const BASE = 'https://clinicmate.medcortico.com/fhir';
 const SYS = {
   ptId: BASE + '/patient-id', inst: BASE + '/install-id', rxId: BASE + '/prescription-id', rxNo: BASE + '/prescription-number', reg: BASE + '/medical-registration', tag: BASE + '/tags',
@@ -95,7 +95,7 @@ function summary(r) {
     case 'Organization': return r.name;
     case 'Location': return [r.name, r.availabilityExceptions].filter(Boolean).join(' — ');
     case 'Encounter': return [r.serviceType?.text, r.type?.[0]?.text || 'Visit', r.period?.start, r.status].filter(Boolean).join(', ');
-    case 'Observation': return `${r.code.text}: ${qtyText(r.valueQuantity) || r.valueString || r.valueDateTime || (r.component || []).map(c => `${c.code.text} ${qtyText(c.valueQuantity) || c.valueString}`).join('; ')}`;
+    case 'Observation': return `${r.code.text}: ${qtyText(r.valueQuantity) || r.valueString || r.valueDateTime || r.valueCodeableConcept?.text || (r.component || []).map(c => `${c.code.text} ${qtyText(c.valueQuantity) || c.valueString}`).join('; ')}`;
     case 'Condition': return `${r.category?.[0]?.text || r.category?.[0]?.coding?.[0]?.display || 'Condition'}: ${r.code.text}${r.onsetString ? ' — ' + r.onsetString : ''}`;
     case 'MedicationRequest': return `${r.medicationReference.display}${r.dosageInstruction?.[0]?.text ? ' — ' + r.dosageInstruction[0].text : ''}${r.dosageInstruction?.[0]?.patientInstruction ? '. ' + r.dosageInstruction[0].patientInstruction : ''}`;
     case 'ServiceRequest': return (r.category?.[0]?.text || 'Request') + ': ' + r.code.text;
@@ -103,6 +103,7 @@ function summary(r) {
     case 'VisionPrescription': return 'Spectacle prescription: ' + r.lensSpecification.map(l => `${l.eye} ${[l.sphere != null && 'SPH ' + l.sphere, l.cylinder != null && 'CYL ' + l.cylinder, l.axis != null && 'AX ' + l.axis, l.add != null && 'ADD ' + l.add].filter(Boolean).join(' ')}`).join('; ');
     case 'CarePlan': return (r.activity || []).map(a => a.detail.description).join('; ');
     case 'Composition': return `${r.title}, ${r.date}`;
+    case 'Flag': return 'High risk: ' + r.code.text;
     default: return r.resourceType;
   }
 }
@@ -151,6 +152,8 @@ function patientResources(p, ctx = {}) {
     name: [{ text: str(p.name) }],
     telecom: p.phone ? [{ system: 'phone', value: str(p.phone), use: 'mobile' }] : undefined,
     gender: GENDER[str(p.sex).toLowerCase()] || (p.sex ? 'unknown' : undefined),
+    // An estimated birth date (from a typed age) is sent as the year only.
+    birthDate: date(p.dob) ? (p.dobEst ? p.dob.slice(0, 4) : p.dob) : undefined,
     managingOrganization: { reference: 'Organization/' + I.org }
   })];
   if (isNum(p.age)) out.push(ageObs(id + '-age', id, p.age, date(p.created), undefined, p, I));
@@ -165,7 +168,33 @@ function patientResources(p, ctx = {}) {
       patient: ref('Patient', id), recordedDate: date(p.created)
     }));
   });
+  // High-risk tags
+  const risks = (p.risk || []).filter(t => str(t)), riskIds = itemIds(id + '-risk', risks, t => t);
+  risks.forEach((t, i) => out.push(riskFlag(riskIds[i], t, ref('Patient', id), undefined, p)));
+  // Current obstetric / menstrual history and pregnancy status (patient.hx), and previous pregnancies
+  const hx = p.hx || {}, HXL = { 'obstetric.g': 'Gravida', 'obstetric.p': 'Para', 'obstetric.a': 'Abortions', 'obstetric.l': 'Living children', 'obstetric.prev': 'Previous',
+    'obstetric.notes': 'Details', 'menstrual.preg': 'Pregnancy status', 'menstrual.lmp': 'LMP', 'menstrual.menarche': 'Menarche (age)', 'menstrual.cycle': 'Cycles', 'menstrual.len': 'Cycle', 'anc.edd_usg': 'EDD by USG' };
+  const comps = Object.entries(hx).filter(([, v]) => Array.isArray(v) ? v.length : str(v)).map(([k, v]) => ({ code: { text: HXL[k] || k }, valueString: Array.isArray(v) ? v.join(', ') : str(v) }));
+  if (comps.length) out.push(prune({ resourceType: 'Observation', id: id + '-obhx', meta: meta(p), status: 'final', code: { text: 'Obstetric and menstrual history' },
+    subject: ref('Patient', id), effectiveDateTime: date(p.lastVisit) || date(p.created), component: comps }));
+  if (hx['menstrual.preg'] === 'Pregnant') out.push(prune({ resourceType: 'Observation', id: id + '-pregstatus', meta: meta(p), status: 'final', code: loinc('82810-3', 'Pregnancy status'),
+    subject: ref('Patient', id), effectiveDateTime: date(p.lastVisit) || date(p.created), valueCodeableConcept: { coding: [{ system: SYS.sct, code: '77386006', display: 'Pregnant' }], text: 'Pregnant' } }));
+  const pregs = (p.pregs || []).filter(r => str(r.y) || str(r.out) || str(r.note)), pregIds = itemIds(id + '-preg', pregs, r => [r.y, r.out, r.sex, r.wt, r.note].join('|'));
+  pregs.forEach((r, i) => out.push(prune({ resourceType: 'Observation', id: pregIds[i], meta: meta(p), status: 'final', code: { text: 'Previous pregnancy' }, subject: ref('Patient', id),
+    effectiveDateTime: /^\d{4}$/.test(str(r.y)) ? str(r.y) : undefined,
+    component: [['Year', r.y], ['Outcome', r.out], ['Baby', r.sex], ['Birth weight (kg)', r.wt], ['Notes', r.note]].filter(([, v]) => str(v)).map(([t, v]) => ({ code: { text: t }, valueString: str(v) })) })));
+  // Lab results
+  for (const l of (p.labs || []).filter(l => str(l.test) && str(l.value))) {
+    const v = num(l.value);
+    out.push(prune({ resourceType: 'Observation', id: id + '-lab-' + hash(l.id), meta: meta(p), status: 'final',
+      category: [{ coding: [{ system: SYS.obsCat, code: 'laboratory', display: 'Laboratory' }] }], code: { text: str(l.test) }, subject: ref('Patient', id),
+      effectiveDateTime: date(l.date), ...(v != null && /^[\d.]+$/.test(str(l.value)) ? { valueQuantity: { value: v, unit: str(l.unit) || undefined } } : { valueString: str(l.value) + (str(l.unit) ? ' ' + str(l.unit) : '') }),
+      referenceRange: str(l.range) ? [{ text: str(l.range) }] : undefined, note: str(l.note) ? [{ text: str(l.note) }] : undefined }));
+  }
   return out.map(withText);
+}
+function riskFlag(id, text, subject, encounter, rec) {
+  return prune({ resourceType: 'Flag', id, meta: meta(rec), status: 'active', category: [{ text: 'High risk' }], code: { text: str(text) }, subject, encounter });
 }
 function ageObs(id, pid, age, when, encId, rec, I) {
   return prune({
@@ -201,6 +230,8 @@ function rxResources(r, ctx = {}) {
   });
 
   if (isNum(P.age)) add(ageObs(enc + '-age', pid, P.age, when, enc, r, I));
+  const rRisk = (r.risk || []).filter(t => str(t)), rRiskIds = itemIds(enc + '-risk', rRisk, t => t);
+  rRisk.forEach((t, i) => add(riskFlag(rRiskIds[i], t, subject, encounter, r)));
 
   // Chief complaints
   const cc = (r.cc || []).filter(c => str(c.t));

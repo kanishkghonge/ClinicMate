@@ -47,7 +47,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <!-- Release: bump ?v= on rx.css and every script below together -->
-<link rel="stylesheet" href="rx.css?v=8">
+<link rel="stylesheet" href="rx.css?v=9">
 </head>
 <body>
 
@@ -59,6 +59,7 @@
     <span id="top-sub"></span>
   </div>
   <button class="tb-demo" id="btn-demo" type="button" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg><span>Clear samples</span></button>
+  <button class="icon-btn" id="btn-reports" title="Reports" aria-label="Reports"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="M7 16v-5"/><path d="M12 16V8"/><path d="M17 16v-8"/></svg></button>
   <button class="icon-btn" id="btn-settings" title="Settings" aria-label="Settings">⚙</button>
 </header>
 
@@ -74,6 +75,7 @@
       <div class="queue-head"><h2>Today's queue</h2><span id="queue-count" class="muted small"></span></div>
       <div id="queue-list"></div>
     </section>
+    <div id="home-alerts" class="home-alerts" hidden></div>
     <div class="search-box">
       <span class="search-ico" aria-hidden="true">⌕</span>
       <input id="home-search" type="search" autocomplete="off" placeholder="Search name, mobile or ID" enterkeyhint="search" aria-label="Search patients">
@@ -101,9 +103,13 @@
           <select id="pf-sex"><option value="">–</option><option>F</option><option>M</option><option>Other</option></select></div>
         <div class="field"><label for="pf-uhid">Clinic ID</label><input id="pf-uhid" autocomplete="off" placeholder="optional"></div>
       </div>
+      <div class="field"><label for="pf-dob">Date of birth <span class="lbl-note">if known – otherwise the age is enough</span></label><input id="pf-dob" type="date"></div>
       <div class="field"><label for="pf-alg">Allergies</label>
         <div id="pf-alg-chips" class="chips"></div>
         <div class="ac"><input id="pf-alg" autocomplete="off" placeholder="Drug or other allergy" enterkeyhint="done"></div></div>
+      <div class="field"><label>High risk</label>
+        <div id="pf-risk" class="quick risk-q"></div>
+        <div class="mse-own"><input id="pf-risk-own" autocomplete="off" enterkeyhint="done" placeholder="Other risk…" aria-label="Add another risk"><button type="button" class="btn ghost sm" id="pf-risk-add">Add</button></div></div>
       <button class="btn primary block" id="pf-save">Save &amp; start prescription</button>
     </div>
   </div>
@@ -117,6 +123,7 @@
       <div class="pt-info"><b id="pt-name"></b><span id="pt-meta"></span><span id="pt-alg"></span></div>
       <button class="btn ghost sm" id="pt-edit">Edit</button>
     </div>
+    <div id="pt-cards"></div>
     <h3 class="list-title">Visits</h3>
     <div id="pt-history" class="rx-grid"></div>
     <div class="spacer"></div>
@@ -134,7 +141,7 @@
  <main class="rx-main">
   <div class="col">
    <section class="card">
-     <div class="rx-pt"><b id="rx-pt-name"></b><span id="rx-pt-phone" class="muted"></span>
+     <div class="rx-pt"><b id="rx-pt-name"></b><span id="rx-pt-phone" class="muted"></span><span id="rx-pt-risk" class="risk-line"></span>
        <select id="p-spec" class="spec-sel" aria-label="Speciality for this visit"></select></div>
      <div class="row3">
        <div class="field"><label for="p-age">Age</label><input id="p-age" inputmode="numeric" placeholder="yrs"></div>
@@ -190,7 +197,7 @@
    </section>
 
    <section class="card" id="med-card">
-     <h2>℞ Medicines</h2>
+     <div class="card-head"><h2>℞ Medicines</h2><button type="button" class="btn ghost sm" id="btn-tpl">Templates</button></div>
      <div id="prev-offer"></div>
      <div id="med-list"></div>
      <div class="ac"><input id="med-input" autocomplete="off" placeholder="Add medicine – generic or brand…" enterkeyhint="done" aria-label="Add medicine"></div>
@@ -205,7 +212,7 @@
    </section>
 
    <section class="card" id="c-ix">
-     <h2>Investigations</h2>
+     <div class="card-head"><h2>Investigations</h2><button type="button" class="btn ghost sm" id="btn-labs">Results on file</button></div>
      <div id="ix-chips" class="chips"></div>
      <div class="ac"><input id="ix-input" autocomplete="off" placeholder="Type test…" enterkeyhint="done" aria-label="Add investigation"></div>
    </section>
@@ -244,6 +251,17 @@
   </nav>
 </section>
 
+<!-- ============ REPORTS ============ -->
+<section id="scr-reports" class="screen no-print">
+  <div class="wrap wide">
+    <div class="seg rep-tabs" id="rep-tabs" role="tablist">
+      <button type="button" data-t="preg">Pregnancies</button><button type="button" data-t="fu">Follow-ups</button>
+    </div>
+    <div id="rep-body"></div>
+    <div class="spacer"></div>
+  </div>
+</section>
+
 <!-- ============ SETTINGS ============ -->
 <section id="scr-settings" class="screen no-print">
   <div class="wrap settings">
@@ -266,6 +284,7 @@
         <div class="field"><label for="s-email">Email</label><input id="s-email" data-s="email" type="email"></div>
       </div>
       <div class="field"><label for="s-website">Website</label><input id="s-website" data-s="website" inputmode="url"></div>
+      <div class="field"><label for="s-idprefix">Clinic ID prefix <span class="lbl-note">new patients get the next number, e.g. SD3112</span></label><input id="s-idprefix" data-s="idPrefix" autocomplete="off" placeholder="off – type a prefix such as SD to turn on"></div>
       <div class="field"><label for="s-footer">Footer note</label><textarea id="s-footer" data-s="footer" rows="2"></textarea></div>
     </div>
 
@@ -529,6 +548,14 @@
   </div>
 </div>
 
+<!-- Generic sheet: obstetric history, lab result, templates (content drawn by rx.js) -->
+<div id="sheet" class="modal no-print" hidden>
+  <div class="modal-card sheet-card">
+    <div class="modal-grab"></div>
+    <div id="sheet-body"></div>
+  </div>
+</div>
+
 <div id="toast" role="status" aria-live="polite"></div>
 
 <div id="boot-fail" style="display:none;position:fixed;inset:0;z-index:100;background:#f5f8ff;align-items:center;justify-content:center;padding:24px;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif">
@@ -555,14 +582,14 @@
   };
 })();
 </script>
-<script src="psych-data.js?v=8"></script>
-<script src="specs.js?v=8"></script>
-<script src="fhir.js?v=8"></script>
-<script src="samples.js?v=8"></script>
-<script src="install.js?v=8"></script>
-<script src="tour.js?v=8"></script>
-<script src="config.js?v=8"></script>
-<script src="sync.js?v=8"></script>
-<script src="rx.js?v=8"></script>
+<script src="psych-data.js?v=9"></script>
+<script src="specs.js?v=9"></script>
+<script src="fhir.js?v=9"></script>
+<script src="samples.js?v=9"></script>
+<script src="install.js?v=9"></script>
+<script src="tour.js?v=9"></script>
+<script src="config.js?v=9"></script>
+<script src="sync.js?v=9"></script>
+<script src="rx.js?v=9"></script>
 </body>
 </html>

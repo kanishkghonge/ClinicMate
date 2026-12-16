@@ -151,7 +151,7 @@ async function pull() {
         if (r.deleted) await DB.del(r.store, r.key);
         else if (r.data) {
           let v = r.data;
-          if (r.store === 'kv' && v.k === 'rxSeq') v = { k: 'rxSeq', v: Math.max(+v.v || 0, await DB.kvGet('rxSeq', 0)) }; // Rx numbers never go backwards
+          if (r.store === 'kv' && (v.k === 'rxSeq' || v.k === 'ptSeq')) v = { k: v.k, v: Math.max(+v.v || 0, await DB.kvGet(v.k, 0)) }; // Rx and clinic ID numbers never go backwards
           if (r.store === 'kv' && DEVICE_KV.has(v.k)) continue;
           await DB.put(r.store, v);
         }

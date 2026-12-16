@@ -65,9 +65,33 @@ Optional. Supabase project `clinicmate-mumbai` (ap-south-1). Settings → **Acco
 
 Settings: the speciality picker now sits near the bottom as a collapsed *Speciality* section showing the current mode, and switching asks for confirmation.
 
+## Patient record
+- **Age** is stored as a birth date: exact when entered, otherwise estimated from the age typed (`dob`, `dobEst`), so it goes up every year.
+- **High-risk tags** (`risk`): picked in the patient form (lists in `specs.js`, `risks`), red badges in the header and editor, printed on the prescription.
+- **Clinic ID**: Settings → *Clinic ID prefix* turns on automatic numbering (`kv ptSeq`, merged as the max like `rxSeq`).
+- **Obstetric history belongs to the patient** (`hx`, same keys as the menstrual / obstetric panels plus `anc.edd_usg`): copied into each new prescription, saved back when the latest visit is finished, editable from the patient screen (G P A L, status, LMP, EDD by USG, one row per previous pregnancy in `pregs`, *Count G P A L from list*, *Pregnancy ended*). An LMP is carried only while pregnant.
+- **Lab results** (`labs`: date, test, value, unit, range): *＋ Add results* on the patient screen (tests advised at the last visit are offered), *Results on file* in the editor; out-of-range values are red.
+- **ANC chart** on the patient screen: one row per visit of the current pregnancy (GA, BP, weight, FH, FHR, presentation, FM, oedema, urine, P/A).
+- Patient summaries (`sumV`) also hold the next follow-up date; bump `SUM_V` when they gain a field.
+
+## Reports (chart icon on the home screen)
+- **Pregnancies**: everyone marked pregnant, by EDD, with GA today, high-risk tags, *EDD soon / passed* and *no visit for N days* flags. Export CSV.
+- **Follow-ups**: missed (30 days), today, next 7 days, all upcoming; WhatsApp button with the reminder text (editable, `{name} {date} {clinic} {phone} {doctor}`). Export CSV.
+- Home shows *deliveries due this month / next month* and *follow-ups today / missed*.
+
+## Templates
+Under ℞ Medicines → *Templates*: save the current prescription (complaints, diagnosis, medicines, tests, advice, procedures), search, apply (adds what is not already there), delete. Stored in `kv templates`, so they sync and go into backups. From the last visit the editor also offers to repeat medicines, diagnosis, tests and advice.
+
+## Importing from an old EMR (`tools/import_legacy.py`)
+`py -I tools/import_legacy.py <old-emr-import.json.gz> <term-map.json> <out.json>` turns an old-EMR import file (format `evhc-emr`) into a ClinicMate backup, loaded with Settings → *Import backup*.
+- Plain rules only; nothing is sent anywhere. The script has no patient data; its input and output do: never commit them.
+- The **term map** (JSON, kept with the data, not in git) says where each of the old app's exam findings goes (an exam field, a lab result, past history, a complaint, a high-risk tag), how medicine forms become prefixes (Tab., Cap., …) and how dose wording maps. It was made from the library term lists only.
+- Visits keep their ids and dates; prescription numbers follow date order; vitals join the visit of the same day; obstetric history, pregnancies and pregnancy status go onto the patient (a pregnancy whose EDD is more than 3 weeks past the last visit date, or that has a delivery recorded after it, is marked over); the doctor's library becomes learned terms and default doses; test panels and diet plans become templates.
+- It prints counts of what went where. Not imported: certificates, photos, vaccine schedule rows never given.
+
 ## FHIR R4
 Every save also writes FHIR R4 resources in the same IndexedDB transaction (`fhir.js`, bump `MAP_V` on mapping changes):
-Patient, AllergyIntolerance, Practitioner, Organization, Location (clinic timings), Encounter (with speciality, Rx number), Condition (complaints + diagnoses, ICD-10 or SNOMED CT),
+Patient (birth date, year only when estimated), AllergyIntolerance, Flag (high-risk tags), Observation (patient-level obstetric history, pregnancy status, previous pregnancies, lab results), Practitioner, Organization, Location (clinic timings), Encounter (with speciality, Rx number), Condition (complaints + diagnoses, ICD-10 or SNOMED CT),
 Observation (age; vitals with the R4 vital-sign profiles; LOINC-coded LMP, EDD, GA, gravida/para/abortions/living, fundal height, FHR; one Observation per exam panel),
 MedicationRequest (one dosage line per time of day), ServiceRequest (tests, advised procedures), Procedure (done today), VisionPrescription (glasses), CarePlan (advice + follow-up), Composition (the prescription).
 

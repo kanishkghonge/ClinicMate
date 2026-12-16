@@ -47,7 +47,9 @@ const BASE = {
     'Asthma / allergy in family', 'Thyroid disease in family'],
   personalHistory: ['Vegetarian', 'Mixed diet', 'Non-smoker', 'Smoker', 'Tobacco chewing', 'No alcohol', 'Occasional alcohol', 'Regular alcohol',
     'Sedentary lifestyle', 'Regular exercise', 'Married', 'Unmarried', 'Sleep normal', 'Bowel and bladder normal'],
-  allergies: ['No known drug allergy', 'Penicillin', 'Sulfa drugs', 'NSAIDs', 'Aspirin', 'Cephalosporins', 'Iodine contrast', 'Latex', 'Dust', 'Pollen', 'Peanuts', 'Eggs']
+  allergies: ['No known drug allergy', 'Penicillin', 'Sulfa drugs', 'NSAIDs', 'Aspirin', 'Cephalosporins', 'Iodine contrast', 'Latex', 'Dust', 'Pollen', 'Peanuts', 'Eggs'],
+  // High-risk tags on the patient (red badges in the header and on the prescription)
+  risks: ['Diabetes', 'Hypertension', 'Heart disease', 'Asthma', 'Thyroid disorder', 'Epilepsy', 'Kidney disease', 'On blood thinners', 'Pregnant']
 };
 
 /* Panels shared by several modes */
@@ -111,6 +113,8 @@ obg: {
   label: 'Obstetrics & Gynaecology', short: 'Obs & Gynae', desc: 'Menstrual, obstetric, ANC, P/S, P/V',
   vitals: ['bp', 'pulse', 'wt', 'ht', 'temp', 'spo2'],
   panels: ['menstrual', 'obstetric', 'anc', 'gynexam'],
+  risks: ['Hypertension', 'Pre-eclampsia', 'GDM', 'Diabetes', 'Previous LSCS', 'Rh negative', 'Hypothyroidism', 'Anaemia', 'Twins', 'Placenta previa',
+    'Bad obstetric history', 'Elderly gravida', 'Teenage pregnancy', 'IVF pregnancy', 'Heart disease', 'Epilepsy', 'Asthma'],
   complaints: ['Irregular periods', 'Heavy menstrual bleeding', 'Painful periods', 'Scanty periods', 'Delayed periods', 'Missed period', 'Amenorrhoea',
     'Bleeding between periods', 'Post-menopausal bleeding', 'White discharge per vaginum', 'Foul-smelling discharge', 'Itching in genital area',
     'Lower abdominal pain', 'Pelvic pain', 'Pain during intercourse', 'Burning urination', 'Frequent urination', 'Urine leakage on coughing',
@@ -529,7 +533,7 @@ Object.assign(PANELS, {
     { id: 'p', label: 'P', type: 'num', loinc: ['11977-6', '[#] Parity'], ucum: '1', unit: '', small: true },
     { id: 'a', label: 'A', type: 'num', loinc: ['11612-9', '[#] Abortions'], ucum: '1', unit: '', small: true },
     { id: 'l', label: 'L', type: 'num', loinc: ['11638-4', '[#] Births.still living'], ucum: '1', unit: '', small: true },
-    { id: 'prev', label: 'Previous', type: 'chips', opts: ['NVD', 'LSCS', 'Assisted delivery', 'Abortion – spontaneous', 'MTP', 'Ectopic', 'Stillbirth', 'Preterm birth'] },
+    { id: 'prev', label: 'Previous', type: 'chips', opts: ['NVD', 'LSCS', 'Assisted delivery', 'Delivery', 'Abortion', 'Abortion – spontaneous', 'MTP', 'Ectopic', 'Stillbirth', 'Preterm birth'] },
     { id: 'notes', label: 'Details', type: 'text', ph: 'e.g. G2P1L1 – LSCS 2022 for fetal distress' }
   ] },
   anc: { title: 'Antenatal examination', fields: [

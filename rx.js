@@ -16,6 +16,25 @@ const fmtDate = iso => { if (!iso) return ''; const [y, m, d] = iso.split('-'); 
 const debounce = (fn, ms) => { let t; const f = (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; f.flush = (...a) => { clearTimeout(t); return fn(...a); }; return f; };
 const fmtPhone = p => { const d = digits(p); return d.length === 10 ? d.slice(0, 5) + ' ' + d.slice(5) : p || ''; };
 const uniq = a => { const s = new Set(); return a.filter(x => { const k = norm(x); if (!k || s.has(k)) return false; s.add(k); return true; }); };
+// Age is kept as a birth date (exact, or estimated from an age typed on a given day), so it goes up every year.
+const ageOn = (dob, on = today()) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dob || '')) return '';
+  const [y, m, d] = dob.split('-').map(Number), [Y, M, D] = (on || today()).split('-').map(Number);
+  const a = Y - y - (M < m || (M === m && D < d) ? 1 : 0);
+  return a >= 0 && a < 130 ? String(a) : '';
+};
+const dobFromAge = (age, on = today()) => {
+  const s = String(age ?? '').trim(); if (!/^\d{1,3}$/.test(s) || +s >= 130) return '';
+  const md = on.slice(5) === '02-29' ? '02-28' : on.slice(5);
+  return String(+on.slice(0, 4) - +s).padStart(4, '0') + '-' + md;
+};
+const ageOf = (p, on) => (p?.dob && ageOn(p.dob, on)) || p?.age || '';
+function setAge(p, age, on = today()) {
+  age = String(age ?? '').trim(); if (!age || age === ageOf(p, on)) return;
+  const d = dobFromAge(age, on);
+  if (d) { p.dob = d; p.dobEst = true; } else { delete p.dob; delete p.dobEst; }
+  p.age = ageOf(p) || age;
+}
 function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('show'), ms); }
 
 /* ---------------- IndexedDB ---------------- */
@@ -124,7 +143,8 @@ const SETTINGS_DEFAULT = {
   name: '', qual: '', spec: '', reg: '', council: '', clinic: '', address: '', timings: '', phone: '', email: '', website: '',
   footer: 'In case of emergency, contact the nearest hospital or call 112.',
   logo: '', signature: '', printExam: true, printHist: false, printVitals: true, printHopi: true, tempUnit: 'F',
-  fhirUrl: '', fhirAuto: false
+  fhirUrl: '', fhirAuto: false, idPrefix: '',
+  fuMsg: 'Namaste {name}, this is a reminder from {clinic}: your follow-up visit is due on {date}. Please call {phone} to confirm a time.'
 };
 let settings = { ...SETTINGS_DEFAULT };
 const saveSettings = debounce(() => DB.kvSet('settings', settings), 300);
@@ -453,12 +473,13 @@ $('#btn-import').onchange = async e => {
     if (d.app === 'altrx') d.rx = (d.rx || []).map(normRx);
     // Device-only keys never come from a backup; the Rx number never goes backwards (no duplicate Rx numbers).
     const DEVICE_KV = ['inst', 'fhirV', 'fhirSync', 'onboarded', 'tourDone', 'demoBtn', 'installAsked', 'installDismissed', 'guideSeen', 'lead', 'medsOffline'];
-    const seqHere = await DB.kvGet('rxSeq', 0);
+    const seqHere = await DB.kvGet('rxSeq', 0), ptSeqHere = await DB.kvGet('ptSeq', 0);
     const configured = !!(settings.name || settings.clinic);
     for (const s of STORES) if (Array.isArray(d[s])) {
       let list = s === 'kv' ? d[s].filter(x => x && !DEVICE_KV.includes(x.k)) : d[s];
       if (s === 'kv') {
         const seq = list.find(x => x.k === 'rxSeq'); if (seq) seq.v = Math.max(+seq.v || 0, seqHere);
+        const pts = list.find(x => x.k === 'ptSeq'); if (pts) pts.v = Math.max(+pts.v || 0, ptSeqHere);
         const st = list.find(x => x.k === 'settings');
         if (st) {
           const theirs = st.v?.name || st.v?.clinic;
@@ -687,10 +708,11 @@ async function loadPatients() { patients = await DB.all('patients'); }
 const byDateDesc = (a, b) => (b.patient.date || '').localeCompare(a.patient.date || '') || (b.created || 0) - (a.created || 0);
 async function rxOf(pid) { return (await DB.byIndex('rx', 'patientId', pid)).sort(byDateDesc); }
 const isFinal = r => r.status !== 'draft';
+const SUM_V = 2; // bump when the patient summary gains a field: summaries are rebuilt on the next open
 async function refreshSummary(pid) {
   const p = patients.find(x => x.id === pid); if (!p) return;
   const fin = (await rxOf(pid)).filter(isFinal);
-  Object.assign(p, { lastVisit: fin[0]?.patient.date || '', rxCount: fin.length, lastDx: fin[0]?.dx[0] || '', sumV: 1 });
+  Object.assign(p, { lastVisit: fin[0]?.patient.date || '', rxCount: fin.length, lastDx: fin[0]?.dx[0] || '', nextFu: fin[0]?.fu?.date || '', fuNote: fin[0]?.fu?.note || '', sumV: SUM_V });
   await DB.put('patients', p);
 }
 async function rebuildSummaries() {
@@ -701,20 +723,49 @@ async function rebuildSummaries() {
       const cur = c.result; if (!cur) return;
       const r = cur.value;
       if (isFinal(r)) {
-        const s = sum.get(r.patientId) || { n: 0, last: '', dx: '' };
+        const s = sum.get(r.patientId) || { n: 0, last: '', dx: '', fu: '', fuNote: '' };
         s.n++; const d = r.patient?.date || '';
-        if (d >= s.last) { s.last = d; s.dx = r.dx?.[0] || ''; }
+        if (d >= s.last) { s.last = d; s.dx = r.dx?.[0] || ''; s.fu = r.fu?.date || ''; s.fuNote = r.fu?.note || ''; }
         sum.set(r.patientId, s);
       }
       cur.continue();
     };
   });
   const pts = await DB.all('patients');
-  for (const p of pts) { const s = sum.get(p.id) || { n: 0, last: '', dx: '' }; Object.assign(p, { rxCount: s.n, lastVisit: s.last, lastDx: s.dx, sumV: 1 }); }
+  for (const p of pts) { const s = sum.get(p.id) || { n: 0, last: '', dx: '', fu: '', fuNote: '' }; Object.assign(p, { rxCount: s.n, lastVisit: s.last, lastDx: s.dx, nextFu: s.fu, fuNote: s.fuNote, sumV: SUM_V }); }
   await DB.putMany('patients', pts);
   patients = pts;
 }
-const ptMeta = p => [p.age && p.age + ' y', p.sex, p.phone && fmtPhone(p.phone)].filter(Boolean).join(' · ');
+const ptMeta = p => { const a = ageOf(p); return [a && a + ' y', p.sex, p.phone && fmtPhone(p.phone)].filter(Boolean).join(' · '); };
+const riskBadges = list => (list || []).filter(Boolean).map(t => `<span class="badge risk">${esc(t)}</span>`).join('');
+
+/* Patient-level history: obstetric history, menstrual pattern, pregnancy status, LMP and EDD by USG belong to the
+   patient, not to one visit. They live on patient.hx (same keys as the exam panels), are copied into each new
+   prescription, and are saved back when the latest visit is finished or edited from the patient screen. */
+const HX_KEY = /^(obstetric\.[a-z_]+|menstrual\.(preg|menarche|cycle|len|lmp)|anc\.edd_usg)$/;
+const isPregnant = p => p?.hx?.['menstrual.preg'] === 'Pregnant';
+const hxPick = exam => Object.fromEntries(Object.entries(exam || {}).filter(([k, v]) => HX_KEY.test(k) && hasVal(v)).map(([k, v]) => [k, structuredClone(v)]));
+function hxForNewRx(p, last) {
+  const src = p.hx || (last ? hxPick(normRx(last).exam) : {});
+  const preg = src['menstrual.preg'] === 'Pregnant';
+  // An LMP or USG date from a pregnancy that is over is not carried into the new visit.
+  return Object.fromEntries(Object.entries(hxPick(src)).filter(([k]) => preg || !/^(menstrual\.lmp|anc\.edd_usg)$/.test(k)));
+}
+// EDD for the current pregnancy: USG date if given, else from the LMP. GA counted to `on`.
+function pregDates(hx, on = today()) {
+  if (!hx || hx['menstrual.preg'] !== 'Pregnant') return null;
+  const lmp = hx['menstrual.lmp'], usg = hx['anc.edd_usg'];
+  const fromLmp = lmp ? FM.obDates(lmp, on) : null;
+  let edd = usg || fromLmp?.edd || '', ga = '', gaDays = null;
+  if (usg) { const start = new Date(usg + 'T00:00:00Z'); start.setUTCDate(start.getUTCDate() - 280); const o = FM.obDates(start.toISOString().slice(0, 10), on); if (o?.ga) { ga = o.ga; gaDays = o.gaDays; } }
+  else if (fromLmp?.ga) { ga = fromLmp.ga; gaDays = fromLmp.gaDays; }
+  return edd ? { lmp, edd, eddLmp: fromLmp?.edd || '', usg, ga, gaDays } : null;
+}
+async function nextUhid() {
+  const pre = String(settings.idPrefix || '').trim(); if (!pre) return '';
+  const n = (await DB.kvGet('ptSeq', 0)) + 1; await DB.kvSet('ptSeq', n);
+  return pre + n;
+}
 const initials = n => String(n || '?').trim().split(/\s+/).slice(0, 2).map(w => w[0]).join('').toUpperCase();
 
 function renderHome() {
@@ -754,12 +805,25 @@ function openPtForm(pt, q) {
   const isNum = q && digits(q).length >= 5 && !/[a-z]/i.test(q);
   $('#pf-name').value = pt?.name || (!isNum ? q || '' : '');
   $('#pf-phone').value = pt?.phone || (isNum ? digits(q) : '');
-  $('#pf-age').value = pt?.age || ''; $('#pf-sex').value = pt?.sex || ''; $('#pf-uhid').value = pt?.uhid || '';
+  $('#pf-age').value = ageOf(pt) || ''; $('#pf-sex').value = pt?.sex || ''; $('#pf-uhid').value = pt?.uhid || '';
+  $('#pf-uhid').placeholder = settings.idPrefix ? 'auto' : 'optional';
+  $('#pf-dob').value = pt?.dob && !pt.dobEst ? pt.dob : '';
   pfAlg = [...(pt?.allergies || [])]; renderPfAlg();
+  pfRisk = [...(pt?.risk || [])]; renderPfRisk();
   samePhone();
   setTimeout(() => ($('#pf-name').value ? $('#pf-phone') : $('#pf-name')).focus(), 50);
 }
 const renderPfAlg = () => allergyChips($('#pf-alg-chips'), pfAlg, renderPfAlg);
+let pfRisk = [];
+function renderPfRisk() {
+  const opts = uniq([...(specOf(settings.mode).risks || SP.BASE.risks), ...learnedTop('risk', 6), ...pfRisk]);
+  $('#pf-risk').innerHTML = opts.map(o => `<button type="button" class="${pfRisk.includes(o) ? 'on' : ''}" data-o="${esc(o)}">${esc(o)}</button>`).join('');
+}
+$('#pf-risk').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; const o = b.dataset.o, i = pfRisk.indexOf(o); i >= 0 ? pfRisk.splice(i, 1) : pfRisk.push(o); renderPfRisk(); });
+const addOwnRisk = () => { const t = $('#pf-risk-own').value.trim(); if (!t) return; if (!pfRisk.includes(t)) pfRisk.push(t); learn('risk', t); $('#pf-risk-own').value = ''; renderPfRisk(); };
+$('#pf-risk-add').onclick = addOwnRisk;
+$('#pf-risk-own').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addOwnRisk(); } });
+$('#pf-dob').addEventListener('input', () => { const a = ageOn($('#pf-dob').value); if (a) $('#pf-age').value = a; });
 attachAC($('#pf-alg'), { field: 'alg', onPick: t => { if (!pfAlg.some(x => norm(x) === norm(t))) pfAlg.push(t); learn('alg', t); $('#pf-alg').value = ''; renderPfAlg(); } });
 function samePhone() {
   const d = digits($('#pf-phone').value);
@@ -771,8 +835,13 @@ $('#pf-phone').addEventListener('input', samePhone);
 $('#pf-save').onclick = async () => {
   const name = $('#pf-name').value.trim();
   if (!name) { toast('Enter patient name'); $('#pf-name').focus(); return; }
-  const p = { ...(editingPt || { id: uid(), created: today(), rxCount: 0, lastVisit: '', lastDx: '', sumV: 1 }), name, phone: $('#pf-phone').value.trim(),
-    age: $('#pf-age').value.trim(), sex: $('#pf-sex').value, uhid: $('#pf-uhid').value.trim(), allergies: [...pfAlg] };
+  const p = { ...(editingPt || { id: uid(), created: today(), rxCount: 0, lastVisit: '', lastDx: '', sumV: SUM_V }), name, phone: $('#pf-phone').value.trim(),
+    sex: $('#pf-sex').value, uhid: $('#pf-uhid').value.trim(), allergies: [...pfAlg], risk: [...pfRisk] };
+  const dob = $('#pf-dob').value;
+  if (dob && ageOn(dob)) { p.dob = dob; p.dobEst = false; p.age = ageOn(dob); }
+  else { if (p.dob && !p.dobEst) { delete p.dob; delete p.dobEst; } setAge(p, $('#pf-age').value); if (!$('#pf-age').value.trim()) { delete p.dob; delete p.dobEst; p.age = ''; } }
+  if (!p.risk.length) delete p.risk;
+  if (!editingPt && !p.uhid) p.uhid = await nextUhid();
   await DB.put('patients', p); await loadPatients();
   if (editingPt) { toast('Saved'); back(); autoSend(p.id, null, p.mock); return; }
   $('#home-search').value = ''; // the typed name/number has done its job; a stale filter invites duplicate patients
@@ -785,15 +854,17 @@ let ptHistory = [];
 async function renderPatient(p) {
   $('#pt-avatar').textContent = initials(p.name);
   $('#pt-name').textContent = p.name; $('#pt-meta').textContent = ptMeta(p) + (p.uhid ? ` · ID ${p.uhid}` : '');
-  $('#pt-alg').innerHTML = (p.allergies || []).length ? `<span class="alg-line">Allergies: ${esc(p.allergies.join(', '))}</span>` : '';
+  $('#pt-alg').innerHTML = ((p.allergies || []).length ? `<span class="alg-line">Allergies: ${esc(p.allergies.join(', '))}</span>` : '')
+    + ((p.risk || []).length ? `<span class="risk-line">${riskBadges(p.risk)}</span>` : '');
   const list = ptHistory = await rxOf(p.id);
+  renderPtCards(p, list);
   $('#pt-history').innerHTML = list.length ? list.map(r => {
     const cc = r.cc.map(c => c.t + (c.d ? ` (${c.d})` : '')).join(', '), sp = specOf(r.spec || 'general');
     return `<button class="rx-item" type="button" data-id="${r.id}">
       <div class="rx-item-top"><b>${fmtDate(r.patient.date)}</b><span class="badge sp">${specIcon(sp.id)}${esc(sp.short || sp.label)}</span>${r.status === 'draft' ? '<span class="badge draft">Draft</span>' : `<span class="badge">${esc(r.patient.visit || '')}</span>`}</div>
       ${cc ? `<div class="rx-line"><span>CC</span>${esc(cc)}</div>` : ''}
       ${r.dx.length ? `<div class="rx-line"><span>Dx</span>${esc(r.dx.join('; '))}</div>` : ''}
-      ${r.meds.length ? `<div class="rx-line"><span>℞</span><div>${r.meds.map(m => `<div>${esc(m.name)}${m.freq ? ` <b>${esc(m.freq)}</b>` : ''}${m.dur ? ` · ${esc(m.dur)} ${esc(m.unit)}` : ''}</div>`).join('')}</div></div>` : ''}
+      ${r.meds.length ? `<div class="rx-line"><span>℞</span><div>${r.meds.map(m => `<div>${esc(m.name)}${m.freq ? ` <b>${esc(m.freq)}</b>` : ''}${m.dur ? ` · ${esc(durText(m))}` : ''}</div>`).join('')}</div></div>` : ''}
     </button>`;
   }).join('') : '<p class="empty">No prescriptions yet.</p>';
 }
@@ -803,7 +874,286 @@ $('#pt-history').addEventListener('click', e => {
   go((isFinal(r) ? '/view/' : '/rx/') + r.id);
 });
 $('#pt-edit').onclick = () => go(`/p/${curPatient.id}/edit`);
+
+/* ---------------- Sheet (bottom modal) ---------------- */
+function openSheet(html, bind) { $('#sheet-body').innerHTML = html; $('#sheet').hidden = false; bind?.($('#sheet-body')); }
+function closeSheet() { $('#sheet').hidden = true; $('#sheet-body').innerHTML = ''; }
+$('#sheet').addEventListener('click', e => { if (e.target.id === 'sheet') closeSheet(); });
+
+/* ---------------- Patient screen cards ---------------- */
+const showsObg = p => { const pan = [...specOf(settings.mode).panels, ...(settings.extraPanels || [])]; return pan.includes('obstetric') || pan.includes('menstrual') || !!p.hx || !!(p.pregs || []).length; };
+const OUTCOMES = ['NVD', 'LSCS', 'Assisted delivery', 'Delivery', 'Preterm birth', 'Stillbirth', 'Abortion', 'Abortion – spontaneous', 'MTP', 'Ectopic'];
+const DELIVERY = /^(NVD|LSCS|Assisted|Delivery|Preterm|Stillbirth)/, LOSS = /^(Abortion|MTP|Ectopic)/;
+async function savePatient(p, msg) {
+  await DB.put('patients', p); await loadPatients();
+  curPatient = patients.find(x => x.id === p.id) || p;
+  if (msg) toast(msg);
+  if (route.name === 'patient') renderPatient(curPatient);
+  autoSend(p.id, null, p.mock);
+}
+function renderPtCards(p, visits) {
+  const box = $('#pt-cards'); const parts = [];
+  if (showsObg(p)) parts.push(obCardHTML(p));
+  const anc = ancRows(p, visits);
+  if (anc) parts.push(anc);
+  parts.push(labCardHTML(p));
+  box.innerHTML = parts.join('');
+}
+// ANC chart: one row per visit of the current pregnancy, from the vitals and the antenatal exam panel.
+const ANC_COLS = [['GA', null], ['BP', r => r.vitals.bp], ['Wt', r => r.vitals.wt], ['FH', r => r.exam['anc.fh']], ['FHR', r => r.exam['anc.fhr']],
+  ['Pres.', r => r.exam['anc.pres']], ['FM', r => r.exam['anc.fm']], ['Oedema', r => r.exam['anc.oed']], ['Urine', r => r.exam['anc.urine']], ['P/A', r => r.exam['anc.pa']]];
+function ancRows(p, visits) {
+  const pd = pregDates(p.hx); if (!pd) return '';
+  const start = new Date(pd.edd + 'T00:00:00Z'); start.setUTCDate(start.getUTCDate() - 280);
+  const from = start.toISOString().slice(0, 10);
+  const list = visits.filter(r => isFinal(r) && (r.patient.date || '') >= from).map(normRx).sort((a, b) => a.patient.date.localeCompare(b.patient.date));
+  if (!list.length) return '';
+  const rows = list.map(r => {
+    const ga = pregDates(p.hx, r.patient.date)?.ga || '';
+    return `<tr><td>${fmtDate(r.patient.date)}</td>${ANC_COLS.map(([l, f]) => `<td>${esc(l === 'GA' ? ga : (f(r) || ''))}</td>`).join('')}</tr>`;
+  }).join('');
+  return `<section class="card"><div class="card-head"><h2>ANC chart</h2><span class="muted small">${list.length} visit${list.length > 1 ? 's' : ''} this pregnancy</span></div>
+    <div class="t-scroll"><table class="mini-t anc-t"><thead><tr><th>Date</th>${ANC_COLS.map(([l]) => `<th>${l}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
+}
+function obCardHTML(p) {
+  const h = p.hx || {}, g = ['g', 'p', 'a', 'l'].map(k => h['obstetric.' + k]);
+  const pd = pregDates(h);
+  const prev = (h['obstetric.prev'] || []).join(', ');
+  const status = h['menstrual.preg'] || '';
+  const rows = (p.pregs || []).map(r => `<tr><td>${esc(r.y || '')}</td><td>${esc(r.out || '')}</td><td>${esc([r.sex, r.wt && r.wt + ' kg'].filter(Boolean).join(', '))}</td><td>${esc(r.note || '')}</td></tr>`).join('');
+  return `<section class="card ob-card">
+    <div class="card-head"><h2>Obstetric history</h2><button class="btn ghost sm" type="button" data-a="ob-edit">Edit</button></div>
+    <div class="ob-sum">${g.some(Boolean) ? `<b class="gpal">G${g[0] || 0} P${g[1] || 0} A${g[2] || 0} L${g[3] || 0}</b>` : '<span class="muted">G P A L not recorded</span>'}${prev ? `<span>${esc(prev)}</span>` : ''}</div>
+    ${pd ? `<div class="ob-preg"><span class="badge preg">Pregnant${pd.ga ? ' · ' + esc(pd.ga) : ''}</span>
+        <span>EDD <b>${longDate(pd.edd)}</b>${pd.usg ? ' (USG)' : ''}</span>${pd.lmp ? `<span class="muted">LMP ${fmtDate(pd.lmp)}${pd.usg && pd.eddLmp ? ` · EDD by LMP ${fmtDate(pd.eddLmp)}` : ''}</span>` : ''}
+        <button class="btn ghost sm" type="button" data-a="ob-ended">Pregnancy ended</button></div>`
+      : status ? `<p class="muted small">${esc(status)}${h['menstrual.lmp'] ? ` · LMP ${fmtDate(h['menstrual.lmp'])}` : ''}</p>` : ''}
+    ${rows ? `<table class="mini-t"><thead><tr><th>Year</th><th>Outcome</th><th>Baby</th><th>Notes</th></tr></thead><tbody>${rows}</tbody></table>` : ''}
+  </section>`;
+}
+$('#pt-cards').addEventListener('click', e => {
+  const a = e.target.closest('[data-a]')?.dataset.a; if (!a || !curPatient) return;
+  if (a === 'ob-edit') openObSheet(curPatient);
+  if (a === 'ob-ended') openObSheet(curPatient, true);
+  ptCardAction(a, e.target.closest('[data-a]'));
+});
+let ptCardAction = (a, b) => {
+  if (a === 'lab-add') openLabSheet(curPatient);
+  if (a === 'lab-all') openLabList(curPatient);
+};
+
+/* ---------------- Lab results (patient.labs) ---------------- */
+// { id, date, test, value, unit, range, note }. Values stay text: "Positive", "12.4", "B+".
+const labsOf = p => (p.labs || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || '') || a.test.localeCompare(b.test));
+const outOfRange = l => { const v = parseFloat(l.value), m = String(l.range || '').match(/^\s*([\d.]+)\s*[-–]\s*([\d.]+)/); return m && !isNaN(v) ? v < +m[1] || v > +m[2] : false; };
+const labLine = l => `${esc(l.value)}${l.unit ? ' ' + esc(l.unit) : ''}`;
+function labTable(list, del) {
+  return `<div class="t-scroll"><table class="mini-t"><thead><tr><th>Date</th><th>Test</th><th>Result</th><th>Range</th>${del ? '<th></th>' : ''}</tr></thead><tbody>
+    ${list.map(l => `<tr class="${outOfRange(l) ? 'flag' : ''}"><td>${fmtDate(l.date)}</td><td>${esc(l.test)}${l.note ? `<div class="muted small">${esc(l.note)}</div>` : ''}</td><td><b>${labLine(l)}</b></td><td class="muted">${esc(l.range || '')}</td>
+      ${del ? `<td><button type="button" class="x" data-del="${l.id}" aria-label="Delete result">×</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+}
+function labCardHTML(p) {
+  const list = labsOf(p);
+  // Latest value of each test, newest first
+  const seen = new Set(), latest = list.filter(l => { const k = norm(l.test); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, 10);
+  return `<section class="card"><div class="card-head"><h2>Lab results${list.length ? ` <span class="muted small">${list.length}</span>` : ''}</h2>
+      <div class="btn-row tight">${list.length > latest.length ? '<button class="btn ghost sm" type="button" data-a="lab-all">All</button>' : ''}<button class="btn ghost sm" type="button" data-a="lab-add">＋ Add results</button></div></div>
+    ${latest.length ? labTable(latest) : '<p class="muted small">No results on file.</p>'}</section>`;
+}
+function openLabList(p) {
+  const draw = body => {
+    const pt = patients.find(x => x.id === p.id) || p, list = labsOf(pt);
+    body.innerHTML = `<h3>Lab results · ${esc(pt.name)}</h3>${list.length ? labTable(list, true) : '<p class="empty">No results on file.</p>'}
+      <div class="btn-row"><button type="button" class="btn ghost" id="lab-close">Close</button><button type="button" class="btn primary" id="lab-new">＋ Add results</button></div>`;
+    body.querySelector('#lab-close').onclick = closeSheet;
+    body.querySelector('#lab-new').onclick = () => openLabSheet(pt);
+    body.onclick = async e => {
+      const b = e.target.closest('[data-del]'); if (!b || !confirm('Delete this result?')) return;
+      const np = { ...pt, labs: (pt.labs || []).filter(l => l.id !== b.dataset.del) };
+      await savePatient(np, 'Result deleted'); draw(body);
+    };
+  };
+  openSheet('', draw);
+}
+// Several results from one report: one date, one row per test. Tests advised at the last visit are offered first.
+async function openLabSheet(p) {
+  const last = (await rxOf(p.id)).find(r => (r.ix || []).length);
+  const rows = [{ test: '', value: '', unit: '', range: '' }];
+  let date = today();
+  const draw = body => {
+    const offer = uniq((last?.ix || []).filter(t => !rows.some(r => norm(r.test) === norm(t))));
+    body.innerHTML = `<h3>Add lab results</h3>
+      <div class="field"><label>Report date</label><input type="date" id="lab-date" value="${date}" max="${today()}"></div>
+      ${offer.length ? `<label class="sub">Advised on ${fmtDate(last.patient.date)}</label><div class="quick" id="lab-offer">${offer.map(t => `<button type="button" data-t="${esc(t)}">＋ ${esc(t)}</button>`).join('')}</div>` : ''}
+      <div id="lab-rows">${rows.map((r, i) => `<div class="lab-row" data-i="${i}"><div class="ac"><input data-k="test" placeholder="Test" value="${esc(r.test)}" autocomplete="off" aria-label="Test"></div>
+        <input data-k="value" placeholder="Result" value="${esc(r.value)}" autocomplete="off" aria-label="Result"><input data-k="unit" placeholder="Unit" value="${esc(r.unit)}" aria-label="Unit">
+        <input data-k="range" placeholder="Range" value="${esc(r.range)}" aria-label="Normal range"><button type="button" class="x" data-x="${i}" aria-label="Remove">×</button></div>`).join('')}</div>
+      <button type="button" class="btn ghost sm" id="lab-more">＋ Another test</button>
+      <div class="btn-row"><button type="button" class="btn ghost" id="lab-cancel">Cancel</button><button type="button" class="btn primary" id="lab-save">Save</button></div>`;
+    body.querySelector('#lab-date').oninput = e => { date = e.target.value; };
+    body.querySelector('#lab-rows').addEventListener('input', e => { const r = e.target.closest('.lab-row'); if (r && e.target.dataset.k) rows[+r.dataset.i][e.target.dataset.k] = e.target.value; });
+    body.querySelector('#lab-rows').addEventListener('click', e => { const x = e.target.closest('[data-x]'); if (x) { rows.splice(+x.dataset.x, 1); if (!rows.length) rows.push({ test: '', value: '', unit: '', range: '' }); draw(body); } });
+    body.querySelectorAll('.lab-row').forEach(row => {
+      const i = +row.dataset.i, inp = row.querySelector('[data-k=test]');
+      attachAC(inp, { field: 'ix', keepFocus: false, onPick: t => { rows[i].test = t; inp.value = t; const prev = labsOf(patients.find(x => x.id === p.id) || p).find(l => norm(l.test) === norm(t)); if (prev) { rows[i].unit = rows[i].unit || prev.unit || ''; rows[i].range = rows[i].range || prev.range || ''; draw(body); } } });
+    });
+    body.querySelector('#lab-offer')?.addEventListener('click', e => { const b = e.target.closest('[data-t]'); if (!b) return; const empty = rows.find(r => !r.test); if (empty) empty.test = b.dataset.t; else rows.push({ test: b.dataset.t, value: '', unit: '', range: '' }); draw(body); });
+    body.querySelector('#lab-more').onclick = () => { rows.push({ test: '', value: '', unit: '', range: '' }); draw(body); };
+    body.querySelector('#lab-cancel').onclick = closeSheet;
+    body.querySelector('#lab-save').onclick = async () => {
+      const good = rows.filter(r => r.test.trim() && r.value.trim());
+      if (!good.length) { toast('Enter at least one test and its result'); return; }
+      if (!date || date > today()) { toast('Check the report date'); return; }
+      const pt = patients.find(x => x.id === p.id) || p;
+      const add = good.map(r => ({ id: uid(), date, test: r.test.trim(), value: r.value.trim(), unit: r.unit.trim(), range: r.range.trim() }));
+      add.forEach(l => learn('ix', l.test));
+      closeSheet(); await savePatient({ ...pt, labs: [...(pt.labs || []), ...add] }, `${add.length} result${add.length > 1 ? 's' : ''} saved`);
+    };
+  };
+  openSheet('', draw);
+}
+$('#btn-labs').onclick = () => { const p = patients.find(x => x.id === S.patientId); if (p) openLabList(p); };
+
+// Obstetric history editor: G P A L, pregnancy status with LMP / EDD by USG, one row per previous pregnancy.
+function openObSheet(p, ended) {
+  const h = structuredClone(p.hx || {}), rows = structuredClone(p.pregs || []);
+  if (ended) { h['menstrual.preg'] = 'Not pregnant'; delete h['menstrual.lmp']; delete h['anc.edd_usg']; rows.push({ y: today().slice(0, 4), out: '', sex: '', wt: '', note: '' }); }
+  const num = k => `<div class="field"><label>${k.toUpperCase()}</label><input data-h="obstetric.${k}" inputmode="numeric" value="${esc(h['obstetric.' + k] || '')}"></div>`;
+  const rowHTML = (r, i) => `<div class="preg-row" data-i="${i}">
+      <input data-r="y" inputmode="numeric" placeholder="Year" value="${esc(r.y || '')}" aria-label="Year">
+      <select data-r="out" aria-label="Outcome"><option value="">Outcome…</option>${OUTCOMES.map(o => `<option ${r.out === o ? 'selected' : ''}>${o}</option>`).join('')}</select>
+      <select data-r="sex" aria-label="Baby"><option value="">Baby…</option>${['Girl', 'Boy', 'Twins'].map(o => `<option ${r.sex === o ? 'selected' : ''}>${o}</option>`).join('')}</select>
+      <input data-r="wt" inputmode="decimal" placeholder="kg" value="${esc(r.wt || '')}" aria-label="Birth weight">
+      <input data-r="note" placeholder="Notes" value="${esc(r.note || '')}" aria-label="Notes">
+      <button type="button" class="x" data-x="${i}" aria-label="Remove">×</button></div>`;
+  const draw = body => {
+    body.innerHTML = `<h3>Obstetric history</h3>
+      ${ended ? '<p class="hint-box small">Add how the pregnancy ended below, then check G P A L.</p>' : ''}
+      <div class="row4">${['g', 'p', 'a', 'l'].map(num).join('')}</div>
+      <label class="sub">Status</label>
+      <div class="seg" id="ob-st">${['Pregnant', 'Not pregnant', 'Post-menopausal'].map(o => `<button type="button" data-v="${o}" class="${h['menstrual.preg'] === o ? 'on' : ''}">${o}</button>`).join('')}</div>
+      <div class="row2" style="margin-top:10px">
+        <div class="field"><label>LMP</label><input type="date" data-h="menstrual.lmp" value="${esc(h['menstrual.lmp'] || '')}"></div>
+        <div class="field"><label>EDD by USG</label><input type="date" data-h="anc.edd_usg" value="${esc(h['anc.edd_usg'] || '')}"></div>
+      </div>
+      <p class="small" id="ob-calc"></p>
+      <div class="card-head"><label class="sub">Previous pregnancies</label><button type="button" class="linkbtn" id="ob-count">Count G P A L from list</button></div>
+      <div id="ob-rows">${rows.map(rowHTML).join('')}</div>
+      <button type="button" class="btn ghost sm" id="ob-add">＋ Add pregnancy</button>
+      <div class="btn-row"><button type="button" class="btn ghost" id="ob-cancel">Cancel</button><button type="button" class="btn primary" id="ob-save">Save</button></div>`;
+    const calc = () => { const pd = pregDates(h); $('#ob-calc').innerHTML = pd ? `EDD <b>${longDate(pd.edd)}</b>${pd.ga ? ` · GA ${pd.ga} today` : ''}` : ''; };
+    calc();
+    body.querySelectorAll('[data-h]').forEach(i => i.addEventListener('input', () => { if (i.value.trim()) h[i.dataset.h] = i.value.trim(); else delete h[i.dataset.h]; calc(); }));
+    body.querySelector('#ob-st').onclick = e => { const b = e.target.closest('button'); if (!b) return; h['menstrual.preg'] = h['menstrual.preg'] === b.dataset.v ? '' : b.dataset.v; if (!h['menstrual.preg']) delete h['menstrual.preg']; draw(body); };
+    body.querySelector('#ob-rows').addEventListener('input', e => { const r = e.target.closest('.preg-row'); if (r && e.target.dataset.r) rows[+r.dataset.i][e.target.dataset.r] = e.target.value.trim(); });
+    body.querySelector('#ob-rows').addEventListener('click', e => { const x = e.target.closest('[data-x]'); if (x) { rows.splice(+x.dataset.x, 1); draw(body); } });
+    body.querySelector('#ob-add').onclick = () => { rows.push({ y: '', out: '', sex: '', wt: '', note: '' }); draw(body); };
+    body.querySelector('#ob-count').onclick = () => {
+      const done = rows.filter(r => r.out);
+      const P = done.filter(r => DELIVERY.test(r.out)).length, A = done.filter(r => LOSS.test(r.out)).length;
+      const L = done.filter(r => DELIVERY.test(r.out) && r.out !== 'Stillbirth').reduce((s, r) => s + (r.sex === 'Twins' ? 2 : 1), 0);
+      Object.assign(h, { 'obstetric.g': String(done.length + (h['menstrual.preg'] === 'Pregnant' ? 1 : 0)), 'obstetric.p': String(P), 'obstetric.a': String(A), 'obstetric.l': String(L) });
+      const prev = uniq(done.map(r => r.out));
+      if (prev.length) h['obstetric.prev'] = prev;
+      draw(body);
+    };
+    body.querySelector('#ob-cancel').onclick = closeSheet;
+    body.querySelector('#ob-save').onclick = async () => {
+      const lmp = h['menstrual.lmp'];
+      if (lmp && lmp > today()) { toast('LMP cannot be in the future'); return; }
+      if (lmp && h['menstrual.preg'] === 'Pregnant' && (Date.now() - Date.parse(lmp)) / 864e5 > 44 * 7 && !confirm('That LMP is more than 44 weeks ago. Save anyway?')) return;
+      const clean = rows.filter(r => r.y || r.out || r.note);
+      const np = { ...p, hx: hxPick(h) };
+      if (clean.length) np.pregs = clean; else delete np.pregs;
+      if (!Object.keys(np.hx).length) delete np.hx;
+      closeSheet(); await savePatient(np, 'Obstetric history saved');
+    };
+  };
+  openSheet('', draw);
+}
 $('#btn-new-rx').onclick = () => startNewRx(curPatient);
+
+/* ================================================================
+   REPORTS: pregnancy list, follow-ups (+ the alerts on the home screen)
+   ================================================================ */
+const addDaysIso = (iso, n) => { const d = new Date(iso + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+const daysBetween = (a, b) => Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5);
+const own = () => patients.filter(p => !p.mock || patients.every(x => x.mock));
+function pregnancies() {
+  return own().map(p => ({ p, d: pregDates(p.hx) })).filter(x => x.d).sort((a, b) => a.d.edd.localeCompare(b.d.edd));
+}
+function followUps() {
+  return own().filter(p => p.nextFu).map(p => ({ p, due: p.nextFu, late: daysBetween(p.nextFu, today()) })).sort((a, b) => a.due.localeCompare(b.due));
+}
+function csvDownload(name, header, rows) {
+  const cell = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; };
+  const text = '\ufeff' + [header, ...rows].map(r => r.map(cell).join(',')).join('\r\n');
+  download(new Blob([text], { type: 'text/csv' }), `${name}-${today()}.csv`);
+}
+function fuMessage(p) {
+  const s = settings;
+  return String(s.fuMsg || SETTINGS_DEFAULT.fuMsg).replace(/\{name\}/g, p.name).replace(/\{date\}/g, longDate(p.nextFu)).replace(/\{clinic\}/g, s.clinic || s.name || 'the clinic')
+    .replace(/\{phone\}/g, s.phone || '').replace(/\{doctor\}/g, s.name || '');
+}
+const waLink = (phone, msg) => { const d = digits(phone).slice(-10); return d.length === 10 ? `https://wa.me/91${d}?text=${encodeURIComponent(msg)}` : ''; };
+
+function renderHomeAlerts() {
+  const box = $('#home-alerts'); if (!box) return;
+  const t = today(), m0 = t.slice(0, 7), m1 = addDaysIso(t.slice(0, 7) + '-01', 32).slice(0, 7);
+  const pr = pregnancies(), fu = followUps();
+  const thisM = pr.filter(x => x.d.edd.slice(0, 7) === m0).length, nextM = pr.filter(x => x.d.edd.slice(0, 7) === m1).length;
+  const dueToday = fu.filter(x => x.late === 0).length, missed = fu.filter(x => x.late > 0 && x.late <= 30).length;
+  const chips = [
+    pr.length && `<button type="button" data-r="preg"><b>${thisM}</b> deliveries due this month · <b>${nextM}</b> next month</button>`,
+    (dueToday || missed) && `<button type="button" data-r="fu"><b>${dueToday}</b> follow-ups today${missed ? ` · <b class="red">${missed}</b> missed` : ''}</button>`
+  ].filter(Boolean);
+  box.innerHTML = chips.join(''); box.hidden = !chips.length;
+}
+$('#home-alerts').addEventListener('click', e => { const b = e.target.closest('[data-r]'); if (b) go('/reports?t=' + b.dataset.r); });
+$('#btn-reports').onclick = () => { if (route.name !== 'reports') go('/reports'); };
+
+let repTab = 'preg', fuRange = 'due';
+function renderReports() {
+  [...$('#rep-tabs').children].forEach(b => b.classList.toggle('on', b.dataset.t === repTab));
+  const body = $('#rep-body');
+  if (repTab === 'preg') {
+    const list = pregnancies(), t = today();
+    const rows = list.map(({ p, d }) => {
+      const toEdd = daysBetween(t, d.edd), gap = p.lastVisit ? daysBetween(p.lastVisit, t) : null;
+      const flag = toEdd < 0 ? `EDD passed ${-toEdd} d ago` : toEdd <= 14 ? `EDD in ${toEdd} d` : '';
+      const visitLate = gap != null && gap > (d.gaDays >= 252 ? 7 : d.gaDays >= 196 ? 14 : 31) ? `No visit for ${gap} d` : '';
+      return { p, d, flag, visitLate };
+    });
+    body.innerHTML = `<div class="card"><div class="card-head"><h2>Pregnancies <span class="muted small">${list.length}</span></h2>
+        <button class="btn ghost sm" type="button" id="rep-csv">Export CSV</button></div>
+      ${list.length ? `<div class="t-scroll"><table class="mini-t rep-t"><thead><tr><th>Patient</th><th>GA today</th><th>EDD</th><th>Last visit</th><th>Notes</th></tr></thead><tbody>
+      ${rows.map(({ p, d, flag, visitLate }) => `<tr data-p="${p.id}" class="${flag ? 'flag' : ''}"><td><b>${esc(p.name)}</b><div class="muted small">${esc([ageOf(p) && ageOf(p) + ' y', p.uhid, p.phone && fmtPhone(p.phone)].filter(Boolean).join(' · '))}</div>${(p.risk || []).length ? `<div class="risk-line">${riskBadges(p.risk)}</div>` : ''}</td>
+        <td>${esc(d.ga || '')}</td><td>${fmtDate(d.edd)}${d.usg ? ' <span class="muted small">USG</span>' : ''}</td><td>${p.lastVisit ? fmtDate(p.lastVisit) : ''}</td><td>${esc([flag, visitLate].filter(Boolean).join(' · '))}</td></tr>`).join('')}
+      </tbody></table></div>` : '<p class="empty">No patient is marked pregnant. Mark “Pregnant” in the menstrual history of a visit, or in the obstetric history on the patient screen.</p>'}</div>`;
+    body.querySelector('#rep-csv').onclick = () => csvDownload('pregnancies', ['Name', 'Clinic ID', 'Mobile', 'Age', 'LMP', 'EDD', 'EDD by USG', 'GA today', 'Last visit', 'High risk', 'Notes'],
+      rows.map(({ p, d, flag, visitLate }) => [p.name, p.uhid, p.phone, ageOf(p), d.lmp, d.edd, d.usg, d.ga, p.lastVisit, (p.risk || []).join('; '), [flag, visitLate].filter(Boolean).join('; ')]));
+  } else {
+    const all = followUps();
+    const R = { missed: ['Missed (30 days)', x => x.late > 0 && x.late <= 30], due: ['Today', x => x.late === 0], week: ['Next 7 days', x => x.late < 0 && x.late >= -7], all: ['All upcoming', x => x.late <= 0] };
+    const list = all.filter(R[fuRange][1]);
+    if (fuRange === 'missed') list.reverse();
+    body.innerHTML = `<div class="card"><div class="card-head"><h2>Follow-ups</h2><button class="btn ghost sm" type="button" id="rep-csv">Export CSV</button></div>
+      <div class="quick" id="fu-range">${Object.entries(R).map(([k, [l, f]]) => `<button type="button" data-k="${k}" class="${fuRange === k ? 'on' : ''}">${l} · ${all.filter(f).length}</button>`).join('')}</div>
+      ${list.length ? `<div class="fu-list">${list.map(({ p, due, late }) => { const wa = waLink(p.phone, fuMessage(p)); return `<div class="fu-row" data-p="${p.id}">
+        <div class="fu-info"><b>${esc(p.name)}</b><span class="muted small">${esc([p.uhid, p.phone && fmtPhone(p.phone), p.lastDx].filter(Boolean).join(' · '))}</span>
+          <span class="small">Due ${fmtDate(due)}${late > 0 ? ` · <b class="red">${late} d late</b>` : ''}${p.fuNote ? ' · ' + esc(p.fuNote) : ''}</span></div>
+        ${wa ? `<a class="btn wa sm" href="${esc(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : '<span class="muted small">No mobile</span>'}</div>`; }).join('')}</div>` : '<p class="empty">Nobody in this list.</p>'}
+      <details class="fu-msg"><summary class="small">Reminder message</summary>
+        <textarea id="fu-msg" rows="3">${esc(settings.fuMsg || SETTINGS_DEFAULT.fuMsg)}</textarea>
+        <p class="muted small">{name}, {date}, {clinic}, {phone} and {doctor} are filled in for each patient.</p></details></div>`;
+    body.querySelector('#fu-range').onclick = e => { const b = e.target.closest('button'); if (b) { fuRange = b.dataset.k; renderReports(); } };
+    body.querySelector('#fu-msg').oninput = e => { settings.fuMsg = e.target.value; saveSettings(); };
+    body.querySelector('#rep-csv').onclick = () => csvDownload('follow-ups', ['Name', 'Clinic ID', 'Mobile', 'Due', 'Days late', 'Note', 'Last visit', 'Last diagnosis'],
+      list.map(({ p, due, late }) => [p.name, p.uhid, p.phone, due, late > 0 ? late : '', p.fuNote, p.lastVisit, p.lastDx]));
+  }
+}
+$('#rep-tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (b) { repTab = b.dataset.t; renderReports(); } });
+$('#rep-body').addEventListener('click', e => { if (e.target.closest('a, button, textarea, details')) return; const r = e.target.closest('[data-p]'); if (r) go('/p/' + r.dataset.p); });
 
 /* ================================================================
    PRESCRIPTION EDITOR
@@ -863,10 +1213,11 @@ async function startNewRx(p, pre) {
   const r = blank();
   Object.assign(r, { id: uid(), patientId: p.id, created: Date.now(), updated: Date.now(), spec: settings.mode || 'general', allergies: [...(p.allergies || [])] });
   if (p.mock) r.mock = true; // a visit of a sample patient is sample data too
-  r.patient = { name: p.name, age: p.age || '', sex: p.sex || '', phone: p.phone || '', date: today(), visit: last ? 'Follow-up' : 'New' };
-  if (last && (last.meds.length || last.dx.length)) r.prevOffer = { date: last.patient.date, meds: structuredClone(last.meds), dx: [...last.dx] };
-  // Obstetric history does not change between visits: carry it forward.
-  if (last) { const L = normRx(last); for (const [k, v] of Object.entries(L.exam)) if (/^(obstetric|menstrual)\.(g|p|a|l|prev|notes|menarche|lmp|preg)$/.test(k)) r.exam[k] = structuredClone(v); }
+  r.patient = { name: p.name, age: ageOf(p), sex: p.sex || '', phone: p.phone || '', uhid: p.uhid || '', date: today(), visit: last ? 'Follow-up' : 'New' };
+  if ((p.risk || []).length) r.risk = [...p.risk];
+  if (last && (last.meds.length || last.dx.length)) r.prevOffer = { date: last.patient.date, meds: structuredClone(last.meds), dx: [...last.dx], ix: [...(last.ix || [])], adv: [...(last.adv || [])] };
+  // Obstetric history and pregnancy status belong to the patient: carry them into the new visit.
+  Object.assign(r.exam, hxForNewRx(p, last));
   applyReception(r, pre);
   await DB.put('rx', r);
   go('/rx/' + r.id);
@@ -885,8 +1236,9 @@ async function startFromQueue(d) {
     const same = own.filter(x => norm(x.name) === nm && (!ph || !digits(x.phone)));
     if (same.length === 1) p = same[0];
   }
-  if (!p) p = { id: uid(), created: today(), rxCount: 0, lastVisit: '', lastDx: '', sumV: 1, name: d.name, phone: d.phone || '', age: d.age || '', sex: d.sex || '', uhid: '', allergies: [] };
-  else p = { ...p, age: d.age || p.age, sex: p.sex || d.sex || '', phone: p.phone || d.phone || '' };
+  if (!p) p = { id: uid(), created: today(), rxCount: 0, lastVisit: '', lastDx: '', sumV: SUM_V, name: d.name, phone: d.phone || '', sex: d.sex || '', uhid: await nextUhid(), allergies: [] };
+  else p = { ...p, sex: p.sex || d.sex || '', phone: p.phone || d.phone || '' };
+  setAge(p, d.age);
   for (const t of d.allergies || []) if (!(p.allergies || []).some(x => norm(x) === norm(t))) p.allergies = [...(p.allergies || []), t];
   await DB.put('patients', p); await loadPatients();
   depth++; history.pushState({ d: depth }, '', '#/p/' + p.id); route = parse(); curPatient = p;
@@ -1195,7 +1547,7 @@ function chipList(key, field, inputSel, boxSel) {
   const render = () => {
     $(boxSel).innerHTML = S[key].map((t, i) => `<span class="chip"><span>${esc(t)}</span><button type="button" data-i="${i}" aria-label="Remove">×</button></span>`).join('');
     if (key === 'adv') renderAdvQuick();
-    if (key === 'dx') renderPrevOffer();
+    if (key === 'dx' || key === 'ix' || key === 'adv') renderPrevOffer();
   };
   $(boxSel).addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; S[key].splice(+b.dataset.i, 1); render(); changed(); });
   attachAC($(inputSel), { field, onPick: (t, it) => {
@@ -1258,6 +1610,7 @@ attachAC($('#proc-input'), { field: 'proc', onPick: (t, it) => {
 
 /* Medicines */
 const UNITS = ['days', 'weeks', 'months'];
+const durText = m => `${m.dur} ${+m.dur === 1 ? String(m.unit || 'days').replace(/s$/, '') : m.unit || 'days'}`;
 function newMed(name, comp) {
   const d = meddef.get(norm(name));
   return { name, comp: comp || d?.comp || composition.get(norm(name)) || '', freq: d?.freq || '', timing: d?.timing || '', dur: d?.dur || '', unit: d?.unit || 'days', instr: d?.instr || '', _learned: !!d };
@@ -1267,34 +1620,38 @@ attachAC($('#med-input'), { field: 'med', keepFocus: false, onPick: (t, it) => {
   $('#med-input').value = ''; renderMeds(); changed();
   $$('.med').pop()?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 } });
-const medSummary = m => [m.freq, m.timing, m.dur && `${m.dur} ${m.unit}`].filter(Boolean).join(' · ');
+const medSummary = m => [m.freq, m.timing, m.dur && durText(m)].filter(Boolean).join(' · ');
 
+// "From last visit": medicines one by one, then diagnosis, tests and advice as groups.
+const PO_GROUPS = [['dx', 'Diagnosis', 'renderDx'], ['ix', 'Tests', 'renderIx'], ['adv', 'Advice', 'renderAdv']];
+const poLeft = (o, key) => (o[key] || []).filter(d => !S[key].some(x => norm(x) === norm(d)));
 function renderPrevOffer() {
   const box = $('#prev-offer'); const o = S.prevOffer;
-  const dxLeft = o ? o.dx.filter(d => !S.dx.some(x => norm(x) === norm(d))) : [];
-  if (!o || (!o.meds.length && !dxLeft.length)) { box.innerHTML = ''; return; }
+  const groups = o ? PO_GROUPS.map(([k, label]) => [k, label, poLeft(o, k)]).filter(([, , l]) => l.length) : [];
+  if (!o || (!o.meds.length && !groups.length)) { box.innerHTML = ''; return; }
   box.innerHTML = `<div class="prev-offer">
     <div class="po-head"><div><b>From last visit</b><span>${fmtDate(o.date)} · continue?</span></div>
-      ${o.meds.length > 1 ? '<button type="button" class="btn sm primary" data-a="all">Add all</button>' : ''}</div>
+      ${o.meds.length + groups.length > 1 ? '<button type="button" class="btn sm primary" data-a="all">Repeat all</button>' : ''}</div>
     ${o.meds.map((m, i) => `<div class="po-row"><div class="po-med"><b>${esc(m.name)}</b><span>${esc(medSummary(m))}</span></div>
       <button type="button" class="po-yes" data-a="yes" data-i="${i}">✓ Add</button>
       <button type="button" class="po-no" data-a="no" data-i="${i}" aria-label="Don't add">✕</button></div>`).join('')}
-    ${dxLeft.length ? `<div class="po-row"><div class="po-med"><b>Diagnosis</b><span>${esc(dxLeft.join('; '))}</span></div>
-      <button type="button" class="po-yes" data-a="dx">✓ Add</button><button type="button" class="po-no" data-a="nodx" aria-label="Don't add">✕</button></div>` : ''}
+    ${groups.map(([k, label, l]) => `<div class="po-row"><div class="po-med"><b>${label}</b><span>${esc(l.join('; '))}</span></div>
+      <button type="button" class="po-yes" data-a="g-yes" data-k="${k}">✓ Add</button><button type="button" class="po-no" data-a="g-no" data-k="${k}" aria-label="Don't add">✕</button></div>`).join('')}
   </div>`;
 }
 $('#prev-offer').addEventListener('click', e => {
   const b = e.target.closest('button'); if (!b) return;
   const o = S.prevOffer; const a = b.dataset.a, i = +b.dataset.i;
   const addMed = m => { if (!S.meds.some(x => norm(x.name) === norm(m.name))) S.meds.push(structuredClone(m)); };
-  if (a === 'all') { o.meds.forEach(addMed); o.meds = []; }
+  const addGroup = k => { poLeft(o, k).forEach(d => S[k].push(d)); o[k] = []; };
+  if (a === 'all') { o.meds.forEach(addMed); o.meds = []; PO_GROUPS.forEach(([k]) => addGroup(k)); }
   if (a === 'yes') { addMed(o.meds[i]); o.meds.splice(i, 1); }
   if (a === 'no') o.meds.splice(i, 1);
-  if (a === 'dx') { o.dx.forEach(d => { if (!S.dx.some(x => norm(x) === norm(d))) S.dx.push(d); }); o.dx = []; renderDx(); }
-  if (a === 'nodx') o.dx = [];
+  if (a === 'g-yes') addGroup(b.dataset.k);
+  if (a === 'g-no') o[b.dataset.k] = [];
   S.prevOfferTouched = true;
-  if (!o.meds.length && !o.dx.length) S.prevOffer = null;
-  renderPrevOffer(); renderMeds(); changed();
+  if (!o.meds.length && PO_GROUPS.every(([k]) => !poLeft(o, k).length)) S.prevOffer = null;
+  renderDx(); renderIx(); renderAdv(); renderPrevOffer(); renderMeds(); changed();
 });
 
 function renderMeds() {
@@ -1360,6 +1717,55 @@ function freqWords(f) {
   return n.map((x, i) => x !== '0' ? (x === '1' ? lab[i] : `${lab[i]} ${x}`) : null).filter(Boolean).join(' – ');
 }
 
+/* ---------------- Templates (kv 'templates'): complaints, diagnosis, medicines, tests, advice, procedures ---------------- */
+let templates = [];
+const TPL_KEYS = ['cc', 'dx', 'meds', 'ix', 'adv', 'proc'];
+const saveTemplates = () => DB.kvSet('templates', templates);
+const tplSummary = t => [t.dx?.length && t.dx.join(', '), t.meds?.length && `${t.meds.length} medicine${t.meds.length > 1 ? 's' : ''}`, t.ix?.length && `${t.ix.length} test${t.ix.length > 1 ? 's' : ''}`, t.adv?.length && `${t.adv.length} advice`].filter(Boolean).join(' · ');
+function templateFrom(R, name) {
+  const t = { id: uid(), name, created: Date.now() };
+  for (const k of TPL_KEYS) if ((R[k] || []).length) t[k] = structuredClone(R[k]).map(x => { if (x && typeof x === 'object') delete x._learned; return x; });
+  return t;
+}
+async function saveAsTemplate(R) {
+  if (!TPL_KEYS.some(k => (R[k] || []).length)) { toast('Nothing to save yet'); return; }
+  const name = prompt('Template name (e.g. “ANC 1st trimester”, “PCOS”)', R.dx?.[0] || ''); if (!name || !name.trim()) return;
+  const ex = templates.find(t => norm(t.name) === norm(name));
+  if (ex && !confirm(`Replace the template “${ex.name}”?`)) return;
+  templates = [...templates.filter(t => t !== ex), templateFrom(R, name.trim())];
+  await saveTemplates(); toast('Template saved');
+}
+function applyTemplate(t) {
+  const has = (list, v, key) => list.some(x => norm(key ? x[key] : x) === norm(key ? v[key] : v));
+  for (const c of t.cc || []) if (!has(S.cc, c, 't')) S.cc.push(structuredClone(c));
+  for (const k of ['dx', 'ix', 'adv']) for (const v of t[k] || []) if (!has(S[k], v)) S[k].push(v);
+  for (const m of t.meds || []) if (!has(S.meds, m, 'name')) S.meds.push(structuredClone(m));
+  for (const x of t.proc || []) if (!has(S.proc, x, 't')) S.proc.push(structuredClone(x));
+  renderCC(); renderDx(); renderIx(); renderAdv(); renderMeds(); renderProc(); changed();
+  toast(`Added “${t.name}”`);
+}
+function openTemplates() {
+  let q = '';
+  const draw = body => {
+    const list = templates.filter(t => !q || norm(t.name).includes(norm(q)) || norm(tplSummary(t)).includes(norm(q))).sort((a, b) => (b.used || 0) - (a.used || 0) || a.name.localeCompare(b.name));
+    body.innerHTML = `<h3>Templates</h3>
+      <input id="tpl-q" placeholder="Search templates…" autocomplete="off" value="${esc(q)}">
+      <div class="tpl-list">${list.map(t => `<div class="tpl-row" data-id="${t.id}"><button type="button" class="tpl-use" data-a="use"><b>${esc(t.name)}</b><span class="muted small">${esc(tplSummary(t))}</span></button>
+        <button type="button" class="x" data-a="del" aria-label="Delete template">×</button></div>`).join('') || `<p class="empty">${templates.length ? 'No match.' : 'No templates yet. Fill a prescription, then save it as a template.'}</p>`}</div>
+      <div class="btn-row"><button type="button" class="btn ghost" id="tpl-close">Close</button><button type="button" class="btn primary" id="tpl-save">Save this prescription as a template</button></div>`;
+    const qi = body.querySelector('#tpl-q'); qi.oninput = () => { q = qi.value; draw(body); body.querySelector('#tpl-q').focus(); body.querySelector('#tpl-q').setSelectionRange(q.length, q.length); };
+    body.querySelector('.tpl-list').onclick = async e => {
+      const b = e.target.closest('[data-a]'); if (!b) return; const t = templates.find(x => x.id === b.closest('.tpl-row').dataset.id); if (!t) return;
+      if (b.dataset.a === 'use') { t.used = (t.used || 0) + 1; saveTemplates(); closeSheet(); applyTemplate(t); }
+      if (b.dataset.a === 'del' && confirm(`Delete the template “${t.name}”?`)) { templates = templates.filter(x => x !== t); await saveTemplates(); draw(body); }
+    };
+    body.querySelector('#tpl-close').onclick = closeSheet;
+    body.querySelector('#tpl-save').onclick = async () => { await saveAsTemplate(S); draw(body); };
+  };
+  openSheet('', draw);
+}
+$('#btn-tpl').onclick = openTemplates;
+
 /* Follow-up */
 const fuLabel = d => d % 365 === 0 ? `${d / 365} year${d > 365 ? 's' : ''}` : d % 30 === 0 ? `${d / 30} month${d > 30 ? 's' : ''}` : d % 7 === 0 ? `${d / 7} week${d > 7 ? 's' : ''}` : `${d} days`;
 function renderFuQuick() { $('#fu-quick').innerHTML = (specOf(S.spec).fu || [7, 14, 30]).map(d => `<button type="button" data-d="${d}">${fuLabel(d)}</button>`).join(''); }
@@ -1379,7 +1785,8 @@ $('#jump').addEventListener('click', e => { const b = e.target.closest('button')
 
 function renderEditor() {
   $('#rx-pt-name').textContent = S.patient.name;
-  $('#rx-pt-phone').textContent = S.patient.phone ? fmtPhone(S.patient.phone) : '';
+  $('#rx-pt-phone').textContent = [S.patient.phone && fmtPhone(S.patient.phone), S.patient.uhid && 'ID ' + S.patient.uhid].filter(Boolean).join(' · ');
+  $('#rx-pt-risk').innerHTML = riskBadges(S.risk);
   $('#p-spec').value = S.spec;
   for (const [k, s] of Object.entries(pf)) $(s).value = S.patient[k] || '';
   extraVitals.clear(); renderVisit(); renderRxAlg(); renderCC();
@@ -1405,7 +1812,13 @@ async function finish() {
   }
   await persist.flush();
   const p = patients.find(x => x.id === S.patientId);
-  if (p) { Object.assign(p, { age: S.patient.age || p.age, sex: S.patient.sex || p.sex }); await refreshSummary(p.id); }
+  if (p) {
+    setAge(p, S.patient.age, S.patient.date); p.sex = S.patient.sex || p.sex;
+    // The latest visit updates the patient's obstetric history and pregnancy status.
+    const fin = (await rxOf(p.id)).filter(isFinal);
+    if (fin[0]?.id === S.id) { const hx = hxPick(S.exam); if (Object.keys(hx).length) p.hx = hx; else if (p.hx && panelIds(S).some(id => /^(obstetric|menstrual)$/.test(id))) delete p.hx; }
+    await refreshSummary(p.id);
+  }
   autoSync(clean(S));
 }
 $('#btn-finish').onclick = async () => {
@@ -1464,7 +1877,7 @@ function paperHTML(R) {
   const row = (k, val) => val ? `<dt>${k}</dt><dd>${esc(val)}</dd>` : '';
   const meds = R.meds.map(m => `<tr><td><div class="mn">${esc(m.name)}</div>${m.comp ? `<div class="mc">${esc(m.comp)}</div>` : ''}</td>
     <td class="c-fq"><span class="fq">${esc(m.freq)}</span>${freqWords(m.freq) ? `<div class="mc">${esc(freqWords(m.freq))}</div>` : ''}</td>
-    <td class="c-tm">${esc(m.timing)}</td><td class="c-du">${m.dur ? `${esc(m.dur)} ${esc(m.unit)}` : ''}${qty(m) ? `<div class="mc">Qty ${qty(m)}</div>` : ''}</td>
+    <td class="c-tm">${esc(m.timing)}</td><td class="c-du">${m.dur ? esc(durText(m)) : ''}${qty(m) ? `<div class="mc">Qty ${qty(m)}</div>` : ''}</td>
     <td class="c-in">${esc(m.instr)}</td></tr>`).join('');
   const ex = s.printExam ? examHTML(R) : '';
   const assess = [
@@ -1480,11 +1893,12 @@ function paperHTML(R) {
     <div class="pbox">
       <div class="pbox-h">Patient &amp; consultation details</div>
       <div class="pbox-g">
-        <dl>${row('Patient', p.name)}${row('Age / Sex', [p.age && p.age + ' yrs', ({ M: 'Male', F: 'Female' })[p.sex] || p.sex].filter(Boolean).join(' / '))}${row('Mobile', p.phone && fmtPhone(p.phone))}</dl>
+        <dl>${row('Patient', p.name)}${row('Clinic ID', p.uhid)}${row('Age / Sex', [p.age && p.age + ' yrs', ({ M: 'Male', F: 'Female' })[p.sex] || p.sex].filter(Boolean).join(' / '))}${row('Mobile', p.phone && fmtPhone(p.phone))}</dl>
         <dl>${row('Doctor', s.name)}${row('Department', sp.id === 'general' ? s.spec : sp.label)}${row('Visit', p.visit && (p.visit === 'New' ? 'New consultation' : 'Follow-up'))}</dl>
         <div class="pbox-id"><b>${esc(rxNo(R))}</b><span>${longDate(p.date)}</span><span>${clock(R.finalized || R.created)}</span></div>
       </div>
       ${alg.length ? `<div class="pbox-alg"><b>Allergies:</b> ${esc(alg.join(', '))}</div>` : ''}
+      ${(R.risk || []).length ? `<div class="pbox-alg"><b>High risk:</b> ${esc(R.risk.join(', '))}</div>` : ''}
     </div>
     ${sec('Chief complaints', R.cc.length ? `<p>${R.cc.map(c => esc(c.t) + (c.d ? ` – ${esc(c.d)}` : '')).join(', ')}</p>` : '')}
     ${s.printHopi && R.hopi.trim() ? sec('History of present illness', `<p>${esc(R.hopi.trim())}</p>`) : ''}
@@ -1576,6 +1990,7 @@ function parse() {
   if (seg[0] === 'view') return { name: 'view', id: seg[1], q };
   if (seg[0] === 'new') return { name: 'new', q };
   if (seg[0] === 'settings') return { name: 'settings', q };
+  if (seg[0] === 'reports') return { name: 'reports', q };
   return { name: 'home', q };
 }
 function go(path, extra = {}) { depth++; history.pushState({ d: depth, ...extra, fromRx: route.name === 'rx' ? S.id : undefined }, '', '#' + path); render(); }
@@ -1595,6 +2010,7 @@ function show(id, title, sub = '') {
   $('#top-title').textContent = title; $('#top-sub').textContent = sub;
   $('#btn-back').hidden = id === 'scr-home';
   $('#btn-settings').hidden = id === 'scr-settings';
+  $('#btn-reports').hidden = id !== 'scr-home';
   document.body.dataset.screen = id;
 }
 let renderSeq = 0;
@@ -1602,12 +2018,12 @@ async function render() {
   const my = ++renderSeq;
   const prev = route; route = parse();
   if (prev.name === 'rx' && !(route.name === 'rx' && route.id === prev.id)) await leaveEditor();
-  closeSend(); $('#tooth').hidden = true; if (route.name !== 'home' || prev.name !== 'home') $('#guide').hidden = true;
+  closeSend(); closeSheet(); $('#tooth').hidden = true; if (route.name !== 'home' || prev.name !== 'home') $('#guide').hidden = true;
   window.scrollTo(0, 0);
   if (my !== renderSeq) return;
   switch (route.name) {
     case 'home': { const sp = specOf(settings.mode);
-      show('scr-home', 'ClinicMate', [settings.name, settings.modeChosen ? (sp.short || sp.label) : ''].filter(Boolean).join(' · ')); renderHome(); renderBackupNag(); renderInstallBox(); break; }
+      show('scr-home', 'ClinicMate', [settings.name, settings.modeChosen ? (sp.short || sp.label) : ''].filter(Boolean).join(' · ')); renderHome(); renderHomeAlerts(); renderBackupNag(); renderInstallBox(); break; }
     case 'new':
       show('scr-ptform', 'New patient'); openPtForm(null, route.q.get('q') || ''); break;
     case 'ptedit': {
@@ -1631,6 +2047,9 @@ async function render() {
       if (route.q.get('send')) { openSend(V, true); history.replaceState(history.state, '', '#/view/' + V.id); }
       break;
     }
+    case 'reports':
+      if (route.q.get('t')) repTab = route.q.get('t');
+      show('scr-reports', 'Reports'); renderReports(); break;
     case 'settings':
       show('scr-settings', 'Settings'); fillSettingsForm(); renderLearned(); renderStats(); break;
   }
@@ -1706,6 +2125,7 @@ async function loadAll() {
   learned.clear();
   for (const r of await DB.all('terms')) learnedFor(r.f).set(norm(r.t), r);
   meddef = new Map((await DB.all('meddef')).map(d => [d.k, d]));
+  templates = await DB.kvGet('templates', []);
   settings = { ...SETTINGS_DEFAULT, ...(await DB.kvGet('settings', {})) };
   curatedCache.clear();
   await loadPatients();
@@ -1717,7 +2137,7 @@ async function loadAll() {
     if (!INST) { INST = Math.random().toString(36).slice(2, 10); await DB.kvSet('inst', INST); }
     DB.track = !!(await DB.kvGet('fhirSync', null));
     await loadAll();
-    if (patients.some(p => p.sumV !== 1)) await rebuildSummaries();
+    if (patients.some(p => p.sumV !== SUM_V)) await rebuildSummaries();
   } catch { toast('Storage unavailable – data will not be saved'); }
   try { navigator.storage?.persist?.(); } catch {}
   history.replaceState({ d: 0 }, '', location.pathname + (location.hash || '#/'));
